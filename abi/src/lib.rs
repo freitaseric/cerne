@@ -86,6 +86,9 @@ numbered!(Sys: u64 {
     TryWait = 31,
     /// (fd, target): make `target` refer to what `fd` does
     Duplicate = 32,
+    /// (name, name_len): set up an empty disk, such as "disk0", as /disk.
+    /// `Exists` if the disk is not empty or there is a /disk already.
+    PrepareDisk = 33,
 });
 
 numbered!(Errno: i64 {
@@ -182,7 +185,8 @@ pub struct Message {
 /// Requests to a block device driver. `args` are (unit, sector, sector count).
 pub mod block {
     pub const UNITS: u64 = 4;
-    /// Answer: args[0] = size in sectors, 0 if there is no such unit.
+    /// Answer: args[0] = size in sectors, 0 if there is no such unit or no disc
+    /// in it; args[1] = 1 for a CD drive.
     pub const INFO: u32 = 1;
     /// Answer: the data.
     pub const READ: u32 = 2;
@@ -267,7 +271,7 @@ pub mod gui {
         Drag { x: i16, y: i16 },
         Up { x: i16, y: i16 },
         /// Down is positive.
-        Wheel(i16),
+        Wheel { by: i16, x: i16, y: i16 },
         /// The user wants the window closed.
         Close,
         /// The window got or lost the keyboard.
@@ -285,7 +289,7 @@ pub mod gui {
                 Event::Down { x, y } => (2, x as u16, y as u16, 0),
                 Event::Drag { x, y } => (3, x as u16, y as u16, 0),
                 Event::Up { x, y } => (4, x as u16, y as u16, 0),
-                Event::Wheel(n) => (5, n as u16, 0, 0),
+                Event::Wheel { by, x, y } => (5, by as u16, x as u16, y as u16 as u32),
                 Event::Close => (6, 0, 0, 0),
                 Event::Focus(on) => (7, on as u16, 0, 0),
             };
@@ -305,7 +309,7 @@ pub mod gui {
                 2 => Event::Down { x, y },
                 3 => Event::Drag { x, y },
                 4 => Event::Up { x, y },
-                5 => Event::Wheel(x),
+                5 => Event::Wheel { by: x, x: y, y: c as i16 },
                 6 => Event::Close,
                 7 => Event::Focus(a != 0),
                 _ => return None,

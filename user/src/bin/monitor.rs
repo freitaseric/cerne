@@ -89,7 +89,7 @@ fn main(_: &str) -> i64 {
         let mut end = false;
         match w.event(wait) {
             Some(Event::Close) => return 0,
-            Some(Event::Wheel(n)) => top = top.saturating_add_signed(3 * n as isize),
+            Some(Event::Wheel { by: n, .. }) => top = top.saturating_add_signed(3 * n as isize),
             Some(Event::Key { code: key::DELETE, .. }) => end = true,
             Some(Event::Down { x, y }) => {
                 let (x, y) = (x as i32, y as i32);

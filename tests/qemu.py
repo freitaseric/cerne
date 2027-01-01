@@ -2,7 +2,7 @@
 import json, os, select, socket, subprocess, tempfile, time
 
 # Brazilian ABNT2 layout: character -> QEMU key names
-PLAIN = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", ",": "comma", ".": "dot", ";": "slash",
+PLAIN = {" ": "spc", "\t": "tab", "\n": "ret", "-": "minus", "=": "equal", ",": "comma", ".": "dot", ";": "slash",
          "/": "ro", "'": "grave_accent", "[": "bracket_right", "]": "backslash", "ç": "semicolon", "\\": "less"}
 SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus",
            "+": "equal", ":": "slash", "?": "ro", "<": "comma", ">": "dot", '"': "grave_accent"}
@@ -117,3 +117,10 @@ class Machine:
     def end(self, seconds=20):
         """Wait for the machine to stop; returns its exit status."""
         return self.process.wait(seconds)
+
+    def insert(self, iso):
+        """Change the disc in the CD drive; None takes it out."""
+        if iso:
+            self.command("blockdev-change-medium", device="ide1-cd0", filename=os.path.abspath(iso), format="raw")
+        else:
+            self.command("eject", device="ide1-cd0", force=True)

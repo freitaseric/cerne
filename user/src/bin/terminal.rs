@@ -143,7 +143,7 @@ fn main(_: &str) -> i64 {
                     let _ = kill(shell);
                     return 0;
                 }
-                Event::Wheel(n) => t.scroll(-3 * n as isize),
+                Event::Wheel { by: n, .. } => t.scroll(-3 * n as isize),
                 Event::Key { code: key::PAGE_UP, .. } => t.scroll(ROWS as isize / 2),
                 Event::Key { code: key::PAGE_DOWN, .. } => t.scroll(-(ROWS as isize / 2)),
                 Event::Key { code: key::BACKSPACE, .. } => drop(try_write(input, &[8])),

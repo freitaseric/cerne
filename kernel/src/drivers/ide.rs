@@ -49,8 +49,14 @@ impl Driver for IdeDriver {
         }
         let disks = service::disks(&service).inspect_err(|_| service.stop())?;
         for (unit, disk) in disks {
-            let name = format!("disk{unit}");
-            log!("{name}: {} MiB", (disk.sectors() * super::SECTOR as u64) >> 20);
+            let name = if disk.is_removable() {
+                // The first one is plain "cdrom", which programs look for.
+                let others = ctx.devices.iter().filter(|d| d.0.starts_with("cdrom")).count();
+                if others == 0 { "cdrom".into() } else { format!("cdrom{others}") }
+            } else {
+                log!("disk{unit}: {} MiB", (disk.sectors() * super::SECTOR as u64) >> 20);
+                format!("disk{unit}")
+            };
             ctx.add_device(&name, Device::Block(disk));
         }
         Ok(())

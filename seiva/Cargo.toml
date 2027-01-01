@@ -1,0 +1,18 @@
+[package]
+name = "seiva"
+description = "Declarative user interfaces for Cerne, Linux, Windows and macOS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+canvas = { path = "../canvas" }
+abi = { path = "../abi" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+user = { path = "../user" }
+
+# Only to run applications on a PC
+[target.'cfg(not(target_os = "none"))'.dependencies]
+minifb = { version = "0.28", default-features = false, features = ["x11"] }

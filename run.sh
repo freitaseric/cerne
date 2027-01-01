@@ -3,6 +3,7 @@
 # ./run.sh shell  build and start a shell on this terminal (Ctrl-A X quits)
 # ./run.sh test   build, boot several times in the emulator, check the results
 # ./run.sh iso    build a bootable image, build/cerne.iso (needs grub, xorriso)
+# ./run.sh cd <file.iso>   start the desktop with this disc in the CD drive
 #
 # KEYMAP=us ./run.sh   for a US keyboard; the default is Brazilian ABNT2 (br)
 set -euo pipefail
@@ -12,7 +13,7 @@ cd "$(dirname "$0")"
 ${CARGO:-cargo} build --release ${CARGO_FLAGS:-}
 export BIN=target/x86_64-unknown-none/release
 # Programs that go into /bin
-PROGRAMS="init sh ide ps2 desktop terminal editor files calculator monitor selftest"
+PROGRAMS="init sh ide ps2 desktop terminal editor files calculator monitor installer selftest"
 KEYMAP=${KEYMAP:-br}
 mkdir -p build
 
@@ -38,9 +39,14 @@ run() { # like qemu, with the disk that is kept; status 33 is a regular end
 case "${1:-}" in
 "")
     run "" -serial stdio ;;
+cd)
+    [ -f "${2:-}" ] || { echo "usage: ./run.sh cd <file.iso>"; exit 2; }
+    run "" -serial stdio -cdrom "$2" ;;
 shell)
     run "init=/bin/sh" -serial mon:stdio -display none ;;
 test)
+    echo "--- library tests, on this computer"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p package -p seiva -p tarefas --target "$(${RUSTC:-rustc} -vV | sed -n 's/^host: //p')"
     new_disk build/test.img
     for boot in 1 2; do
         echo "--- boot $boot"
@@ -53,6 +59,9 @@ test)
         echo "--- desktop"
         new_disk build/desktop.img
         "$0" _desktop
+        echo "--- installing an application"
+        ./app.sh package tarefas
+        "$0" _install
     else
         echo "python3 not found: skipping the desktop test"
     fi
@@ -61,6 +70,8 @@ _boot)
     qemu build/test.img "init=/bin/selftest selftest" -serial stdio -display none < /dev/null ;;
 _desktop)
     KEYMAP=br; python3 tests/desktop.py ;;
+_install)
+    KEYMAP=br; python3 tests/install.py ;;
 _qemu) # for tests/desktop.py
     shift; qemu "$@" ;;
 iso)
@@ -80,5 +91,5 @@ iso)
     } > build/iso/boot/grub/grub.cfg
     grub-mkrescue -o build/cerne.iso build/iso ;;
 *)
-    sed -n '2,7p' "$0"; exit 2 ;;
+    sed -n '2,8p' "$0"; exit 2 ;;
 esac

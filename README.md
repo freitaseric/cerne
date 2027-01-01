@@ -1,7 +1,8 @@
 # Cerne
 
 The core of an operating system for 64-bit PCs, written in Rust with no external
-crates. (*Cerne* is Portuguese for heartwood, or core. Rename it as you like.)
+crates; only trying out applications on a PC needs some. (*Cerne* is Portuguese
+for heartwood, or core. Rename it as you like.)
 
 ## Try it
 
@@ -11,6 +12,7 @@ in WSL on Windows. The first build downloads the bare-metal Rust target.
     ./run.sh         # the desktop, in a window
     ./run.sh shell   # only a shell, in your terminal. Ctrl-A X quits
     ./run.sh test    # boots several times, runs the tests, uses the desktop
+    ./run.sh cd x.iso  # the desktop, with this disc in the CD drive
     ./run.sh iso     # bootable image for GRUB; needs grub-mkrescue and xorriso
 
 The keyboard layout is Brazilian ABNT2; use `KEYMAP=us ./run.sh` for a US one.
@@ -18,6 +20,67 @@ Click into the QEMU window to give it the mouse, and press Ctrl+Alt+G to get it
 back. Files in `/disk` are kept in `build/disk.img`.
 
 ![The desktop with several windows](docs/desktop.png)
+
+## In a virtual machine
+
+`./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
+EFI), at least 64 MB of memory, a hard disk and a CD drive that are both **IDE**,
+and a **PS/2** mouse. Start it from the .iso. The system itself is not installed:
+it always starts from the disc, and `/disk` keeps your files and applications.
+On first use, open Apps > Installer, which sets up the empty disk.
+
+Tested with QEMU only.
+
+## Your own applications
+
+    ./app.sh new meu-app       # creates apps/meu-app from a small example
+    ./app.sh run meu-app       # a window on this computer
+    ./app.sh test meu-app
+    ./app.sh package meu-app   # build/meu-app-0.1.0.cerne and build/meu-app.iso
+
+A `.cerne` file is a package, much like an `.msi` on Windows: it describes the
+application and contains it, and the system's installer does the work. Packages
+cannot run code of their own during installation.
+
+To get it into a virtual machine, insert `build/meu-app.iso` into the CD drive
+while Cerne is running. In Files, open `cdrom` and then the package. The wizard
+shows the license (`license.txt`, if the application has one), options and
+progress. It can update, repair and remove, too. `C` in Files copies the package
+to `/disk`, where it can be opened later.
+
+Programs go to `/disk/apps`, their data to `/disk/data`. An update is written next
+to the old version, which stays in use until the new one is complete, even if the
+power fails. Packages have a checksum against damage but no signature: nothing
+proves who made them.
+
+Applications are written with **Seiva** (`seiva/`), a declarative library in the
+style of Jetpack Compose: a function describes the window for the current state,
+and runs again when the state changes.
+
+```rust
+fn content(ui: &mut Ui) {
+    let clicks = ui.remember(|| 0);
+    ui.column(Modifier::new().padding(16).gap(12), |ui| {
+        ui.text(format!("Cliques: {}", clicks.get()));
+        ui.button("Somar", move || clicks.update(|c| *c += 1));
+    });
+}
+```
+
+| Compose | Seiva |
+|---|---|
+| `@Composable fun` | a function that takes `&mut Ui` |
+| `remember { mutableStateOf(x) }` | `ui.remember(\|\| x)`, then `get`, `set`, `update` |
+| `Column`, `Row`, `Box`, `Spacer` | `column`, `row`, `stack`, `spacer` |
+| `Text`, `Button`, `Checkbox`, `TextField` | `text`, `button`, `checkbox`, `text_field` |
+| `verticalScroll` | `scroll_column` |
+| `key(id) { }` | `ui.key(id, \|ui\| ...)` |
+| `LaunchedEffect(key) { }` | `ui.launched_effect(key, \|\| ...)`, without coroutines |
+| a loop with `delay` | `ui.every(ms, \|\| ...)` |
+
+The same source runs on Cerne, Linux, Windows and macOS. There is no Android,
+iOS or web support, and no images, animations or themes to choose from.
+`apps/tarefas` is a complete example with saved data and a test.
 
 ## Structure
 
@@ -92,8 +155,8 @@ long as with the same driver inside the kernel.
   resized, and there is no clipboard, undo or text selection. The font covers
   Western European languages only.
 - No users or file permissions, so any program can `kill` any other.
-  Any program
-  can also read `/dev/input`, that is, what is typed.
+  Any program,
+  installed ones included, can read `/dev/input` (what is typed) and all files.
   No signals or threads.
 - The disk format has no journal or repair tool, files stop at about 4 MiB, and
   every write waits for the disk, which is safe but slow.

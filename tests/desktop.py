@@ -53,8 +53,8 @@ try:
     m.key("alt", "f4")
     time.sleep(0.5)
     check(m.pixel(400, 58) == ACCENT_COLOR, "the next window gets the keyboard")
-    start(m, FILES, (300, 114))
-    start(m, MONITOR, (400, 142))
+    start(m, FILES, (300, 86))
+    start(m, MONITOR, (400, 114))
     m.screen("build/desktop.ppm")
 
     for _ in range(2):

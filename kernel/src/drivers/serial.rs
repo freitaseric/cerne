@@ -132,6 +132,14 @@ impl Driver for SerialDriver {
     }
     fn probe(&self, _: &DeviceInfo, ctx: &mut Probe) -> Result<(), Errno> {
         ctx.claim_ports(PORTS)?;
+        // The scratch register keeps what is written to it, if it exists.
+        // Many virtual machines have no serial port.
+        unsafe {
+            outb(BASE + 7, 0x5A);
+            if inb(BASE + 7) != 0x5A {
+                return Err(Errno::NotFound);
+            }
+        }
         let console = Arc::new(Console {
             input: SpinLock::new(VecDeque::with_capacity(INPUT_LIMIT)),
             readers: WaitQueue::new(),

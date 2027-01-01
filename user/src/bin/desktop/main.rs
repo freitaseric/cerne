@@ -9,7 +9,7 @@
 extern crate alloc;
 mod keymap;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use keymap::Keymap;
 use user::ui::{color, key, rect, Canvas, Event, Rect, ALT, CH, CTRL, CW, SHIFT};
 use user::*;
@@ -25,6 +25,11 @@ const APPS: [(&str, &str); 5] = [
     ("Calculator", "/bin/calculator"),
     ("Monitor", "/bin/monitor"),
 ];
+/// Opens the menu with everything that is installed
+const MENU: &str = "Apps";
+const MENU_W: i32 = 260;
+const MENU_ROW: i32 = 28;
+const MENU_MAX: usize = 20;
 const SHUT_DOWN: &str = "Shut down";
 const CONFIRM: &str = "Really?";
 const MAX_WINDOWS: usize = 32;
@@ -89,6 +94,8 @@ struct Desktop {
     alt_gr: bool,
     keymap: Keymap,
     clock: String,
+    /// (name, program) of the entries, while the menu is open
+    menu: Option<Vec<(String, String)>>,
     /// Time until which a second click shuts down
     confirm_until: u64,
     done: bool,
@@ -117,6 +124,7 @@ fn main(_: &str) -> i64 {
         alt_gr: false,
         keymap: Keymap::new(layout),
         clock: String::new(),
+        menu: None,
         confirm_until: 0,
         done: false,
     };
@@ -149,6 +157,22 @@ fn main(_: &str) -> i64 {
         reap();
     }
     0
+}
+
+/// The installer, and what it has installed in /disk/apps
+fn installed_apps() -> Vec<(String, String)> {
+    let mut all = vec![("Installer".into(), "/bin/installer".into())];
+    for (id, is_dir, _) in list_dir("/disk/apps").unwrap_or_default() {
+        // An application without manifest was not installed completely.
+        let Ok(manifest) = read_text(&format!("/disk/apps/{id}/manifest")) else { continue };
+        let name = manifest.lines().find_map(|l| l.strip_prefix("name = ")).unwrap_or(&id);
+        let hidden = manifest.lines().any(|l| l == "menu = no");
+        if is_dir && !hidden && all.len() < MENU_MAX {
+            let slot = manifest.lines().find_map(|l| l.strip_prefix("slot = ")).unwrap_or("a");
+            all.push((name.into(), format!("/disk/apps/{id}/{slot}/{id}")));
+        }
+    }
+    all
 }
 
 impl Desktop {
@@ -246,9 +270,11 @@ impl Desktop {
         try_write(events, &Event::Focus(true).to_bytes())?;
         let pixels = map_memory(memory, w * h * 4)?;
         let (w, h) = (w as i32, h as i32);
-        let step = (self.next_id as i32 - 1) % 8 * 28;
-        let x = (60 + step * 2).min(self.screen.w - w - 1).max(1);
-        let y = (50 + step).min(self.panel().y - h - 1).max(TITLE_H);
+        // The first of a few staggered places that no other window is in
+        let (right, bottom) = (self.screen.w - w - 1, self.panel().y - h - 1);
+        let place = |i: i32| ((60 + i * 56).min(right).max(1), (50 + i * 28).min(bottom).max(TITLE_H));
+        let free = |&(x, y): &(i32, i32)| !self.windows.iter().any(|w| (w.at.x, w.at.y) == (x, y));
+        let (x, y) = (0..8).map(place).find(free).unwrap_or(place(0));
         if let Some(old) = self.windows.last() {
             old.send(Event::Focus(false));
             let outer = old.outer();
@@ -367,7 +393,7 @@ impl Desktop {
         }
         if e.wheel != 0 {
             if let Some(w) = self.windows.iter().rev().find(|w| w.outer().contains(x, y)) {
-                w.send(Event::Wheel(e.wheel));
+                w.send(Event::Wheel { by: e.wheel, x: (x - w.at.x) as i16, y: (y - w.at.y) as i16 });
             }
         }
     }
@@ -396,14 +422,36 @@ impl Desktop {
         }
     }
 
+    fn start(&self, program: &str) {
+        if let Err(e) = spawn(program, "") {
+            println!("desktop: cannot start {program}: {e:?}");
+        }
+    }
+
     fn click(&mut self, x: i32, y: i32) {
+        // Any click closes the menu.
+        let menu_area = self.menu_area();
+        if let Some(menu) = self.menu.take() {
+            self.redraw(menu_area);
+            if menu_area.contains(x, y) {
+                if let Some((_, program)) = menu.get(((y - menu_area.y) / MENU_ROW) as usize) {
+                    self.start(program);
+                }
+                return;
+            }
+            if self.menu_button().contains(x, y) {
+                return;
+            }
+        }
         if self.panel().contains(x, y) {
             for (r, (_, program)) in self.app_buttons() {
                 if r.contains(x, y) {
-                    if let Err(e) = spawn(program, "") {
-                        println!("desktop: cannot start {program}: {e:?}");
-                    }
+                    self.start(program);
                 }
+            }
+            if self.menu_button().contains(x, y) {
+                self.menu = Some(installed_apps());
+                self.redraw(self.menu_area());
             }
             if self.power_button().contains(x, y) {
                 if self.confirm_until != 0 {
@@ -440,6 +488,14 @@ impl Desktop {
             x += r.w + 4;
             (r, app)
         })
+    }
+    fn menu_button(&self) -> Rect {
+        let last = self.app_buttons().last().unwrap().0;
+        rect(last.x + last.w + 16, last.y, MENU.len() as i32 * CW + 20, last.h)
+    }
+    fn menu_area(&self) -> Rect {
+        let h = self.menu.as_ref().map_or(0, |m| m.len() as i32 * MENU_ROW);
+        rect(self.menu_button().x, self.panel().y - h, MENU_W, h)
     }
     fn power_button(&self) -> Rect {
         let w = SHUT_DOWN.len() as i32 * CW + 20;
@@ -486,6 +542,17 @@ impl Desktop {
         c.fill(rect(panel.x, panel.y, panel.w, 1), color::LINE);
         for (r, (name, _)) in self.app_buttons() {
             c.button(r, name, false);
+        }
+        c.button(self.menu_button(), MENU, self.menu.is_some());
+        if let Some(menu) = &self.menu {
+            let area = self.menu_area();
+            c.fill(area, color::PAPER);
+            c.frame(area, color::LINE);
+            for (i, (name, _)) in menu.iter().enumerate() {
+                let y = area.y + i as i32 * MENU_ROW;
+                let row = rect(area.x + 12, y, area.w - 24, MENU_ROW);
+                c.clipped(row).text(row.x, y + (MENU_ROW - CH) / 2, name, color::INK);
+            }
         }
         let asking = self.confirm_until != 0;
         let power = self.power_button();

@@ -19,7 +19,7 @@ const BLOCK: usize = 4096;
 const MAGIC: &[u8; 8] = b"CERNEFS1";
 /// A disk is formatted only if it starts with this marker, so an unknown disk
 /// is never overwritten.
-const FORMAT_ME: &[u8; 8] = b"CERNEFMT";
+pub const FORMAT_ME: &[u8; 8] = b"CERNEFMT";
 const DIRECT: usize = 13;
 const PER_BLOCK: usize = BLOCK / 4;
 const MAX_SIZE: usize = (DIRECT + PER_BLOCK) * BLOCK;

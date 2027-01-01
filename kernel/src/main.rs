@@ -19,8 +19,8 @@ mod sync;
 mod syscall;
 
 use abi::{Errno, O_READ, O_WRITE};
-use alloc::{boxed::Box, format, string::String, vec};
-use sync::SpinLock;
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec};
+use sync::{Mutex, SpinLock};
 use drivers::{serial, Device};
 use file::{Handle, OpenFile};
 use multiboot::BootInfo;
@@ -90,7 +90,13 @@ extern "C" fn start_system(boot: u64) -> ! {
     }
 
     let program = option("init").unwrap_or("/bin/init");
-    let console = |flags| OpenFile::open("/dev/console", flags).ok().map(Handle::File);
+    // Without a serial port, output goes nowhere. Leaving the descriptors
+    // unused would be worse: the next file a program opens would get them, and
+    // with them everything it prints.
+    let console = |flags| {
+        let file = OpenFile::open("/dev/console", flags).or_else(|_| OpenFile::open("/dev/null", flags));
+        file.ok().map(Handle::File)
+    };
     let files = vec![console(O_READ), console(O_WRITE), console(O_WRITE)];
     log!("starting {program}");
     let init = process::spawn(program, b"", files).unwrap_or_else(|e| panic!("cannot start {program}: {e:?}"));
@@ -137,14 +143,16 @@ fn mount_memory(boot: &BootInfo) -> Result<(), Errno> {
     Ok(())
 }
 
+/// Use the first disk with our file system as /disk.
 fn mount_disk() -> Result<(), Errno> {
     for (name, device) in drivers::devices() {
         let Device::Block(disk) = device else { continue };
+        if disk.is_removable() {
+            continue;
+        }
         match fs::cfs::mount(disk) {
             Ok(root) => {
-                fs::create("/disk", fs::Kind::Dir)?;
-                fs::mount("/disk", root)?;
-                log!("{name} mounted on /disk");
+                attach_disk(&name, root)?;
                 break;
             }
             Err(Errno::NotFound) => log!("{name}: no known file system, left alone"),
@@ -152,6 +160,41 @@ fn mount_disk() -> Result<(), Errno> {
         }
     }
     Ok(())
+}
+fn attach_disk(name: &str, root: Arc<dyn fs::Node>) -> Result<(), Errno> {
+    fs::create("/disk", fs::Kind::Dir)?;
+    fs::mount("/disk", root)?;
+    log!("{name} mounted on /disk");
+    Ok(())
+}
+
+/// Format a disk at the user's request, if nothing is on it.
+pub fn prepare_disk(name: &str) -> Result<(), Errno> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
+    let Some(Device::Block(disk)) = drivers::device(name) else { return Err(Errno::NotFound) };
+    if disk.is_removable() {
+        return Err(Errno::Denied);
+    }
+    if fs::resolve("/disk").is_ok() {
+        return Err(Errno::Exists);
+    }
+    // Partition tables and file systems of any kind leave traces at the start.
+    let mut part = vec![0; 32 << 10];
+    for i in 0..32 {
+        let at = (i * part.len() / drivers::SECTOR) as u64;
+        if at + (part.len() / drivers::SECTOR) as u64 > disk.sectors() {
+            break;
+        }
+        disk.read(at, &mut part)?;
+        if part.iter().any(|&b| b != 0) {
+            return Err(Errno::Exists);
+        }
+    }
+    part.truncate(drivers::SECTOR);
+    part[..8].copy_from_slice(fs::cfs::FORMAT_ME);
+    disk.write(0, &part)?;
+    attach_disk(name, fs::cfs::mount(disk)?)
 }
 
 #[panic_handler]

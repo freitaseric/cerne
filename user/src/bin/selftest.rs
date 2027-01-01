@@ -220,6 +220,9 @@ fn bad_pointers() {
 }
 
 fn bad_programs() {
+    // Not with files on it, nor with a /disk in place
+    assert_eq!(prepare_disk("disk0"), Err(Errno::Exists));
+    assert_eq!(prepare_disk("console"), Err(Errno::NotFound));
     assert_eq!(spawn("/bin/none", ""), Err(Errno::NotFound));
     assert_eq!(spawn("/bin", ""), Err(Errno::IsDir));
     // Damage a real program's headers in many ways: loading may fail or the

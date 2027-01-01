@@ -266,7 +266,7 @@ fn main(args: &str) -> i64 {
                     let column = (x as i32 - MARGIN + CW / 2).max(0) / CW;
                     e.go_to(e.top as isize + row as isize, e.left + column as usize);
                 }
-                Event::Wheel(n) => {
+                Event::Wheel { by: n, .. } => {
                     e.top = e.top.saturating_add_signed(3 * n as isize).min(e.lines.len() - 1);
                 }
                 Event::Close if e.may_discard() => return 0,

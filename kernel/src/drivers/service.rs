@@ -92,7 +92,10 @@ impl Service {
     fn start_instance(&self) -> Result<sched::Pid, Errno> {
         let server = ipc::endpoint(self.irqs.clone());
         let endpoint = server.0.clone();
-        let console = || OpenFile::open("/dev/console", O_WRITE).ok().map(Handle::File);
+        let console = || {
+            let file = OpenFile::open("/dev/console", O_WRITE).or_else(|_| OpenFile::open("/dev/null", O_WRITE));
+            file.ok().map(Handle::File)
+        };
         let mut files = vec![None, console(), console(), Some(Handle::Server(Arc::new(server)))];
         files.extend(self.handles.iter().cloned().map(Some));
         let pid = process::spawn_image(self.name, &self.image, self.args.as_bytes(), files, self.ports.clone())?;
@@ -221,7 +224,8 @@ pub fn report() -> String {
 struct RemoteDisk {
     service: Arc<Service>,
     unit: u64,
-    sectors: u64,
+    /// None for a CD drive: depends on the disc.
+    sectors: Option<u64>,
 }
 
 /// The disks that a block service offers, as (unit, disk).
@@ -229,8 +233,9 @@ pub fn disks(service: &Arc<Service>) -> Result<Vec<(u64, Arc<dyn BlockDevice>)>,
     let mut out: Vec<(u64, Arc<dyn BlockDevice>)> = Vec::new();
     for unit in 0..block::UNITS {
         let info = service.request(&Msg { op: block::INFO, args: [unit, 0, 0], ..Msg::default() }, |_| true)?;
-        if info.args[0] > 0 {
-            out.push((unit, Arc::new(RemoteDisk { service: service.clone(), unit, sectors: info.args[0] })));
+        let sectors = (info.args[1] == 0).then_some(info.args[0]);
+        if sectors != Some(0) {
+            out.push((unit, Arc::new(RemoteDisk { service: service.clone(), unit, sectors })));
         }
     }
     Ok(out)
@@ -239,7 +244,7 @@ pub fn disks(service: &Arc<Service>) -> Result<Vec<(u64, Arc<dyn BlockDevice>)>,
 impl RemoteDisk {
     fn check(&self, sector: u64, len: usize) -> Result<(), Errno> {
         let end = sector.checked_add((len / SECTOR) as u64);
-        if len % SECTOR != 0 || end.is_none_or(|e| e > self.sectors) {
+        if len % SECTOR != 0 || end.is_none_or(|e| self.sectors.is_some_and(|s| e > s)) {
             return Err(Errno::Invalid);
         }
         Ok(())
@@ -248,7 +253,13 @@ impl RemoteDisk {
 
 impl BlockDevice for RemoteDisk {
     fn sectors(&self) -> u64 {
-        self.sectors
+        self.sectors.unwrap_or_else(|| {
+            let msg = Msg { op: block::INFO, args: [self.unit, 0, 0], ..Msg::default() };
+            self.service.request(&msg, |_| true).map_or(0, |a| a.args[0])
+        })
+    }
+    fn is_removable(&self) -> bool {
+        self.sectors.is_none()
     }
     fn read(&self, mut sector: u64, buf: &mut [u8]) -> Result<(), Errno> {
         self.check(sector, buf.len())?;
@@ -262,6 +273,9 @@ impl BlockDevice for RemoteDisk {
         Ok(())
     }
     fn write(&self, mut sector: u64, data: &[u8]) -> Result<(), Errno> {
+        if self.is_removable() {
+            return Err(Errno::Denied);
+        }
         self.check(sector, data.len())?;
         for part in data.chunks(MAX_MESSAGE) {
             let args = [self.unit, sector, (part.len() / SECTOR) as u64];
