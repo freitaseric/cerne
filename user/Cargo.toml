@@ -1,0 +1,23 @@
+[package]
+name = "user"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[bin]]
+name = "sh"
+test = false
+bench = false
+
+[[bin]]
+name = "selftest"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../abi" }

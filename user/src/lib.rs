@@ -1,0 +1,117 @@
+//! The user-space side of the system-call interface.
+#![no_std]
+
+pub use abi::*;
+use core::arch::asm;
+use core::fmt;
+
+pub type Result<T> = core::result::Result<T, Errno>;
+
+pub fn syscall(call: Sys, args: [u64; 4]) -> Result<u64> {
+    let r: i64;
+    unsafe {
+        asm!("int 0x80", inlateout("rax") call as u64 => r,
+             in("rdi") args[0], in("rsi") args[1], in("rdx") args[2], in("r10") args[3], options(nostack));
+    }
+    if r < 0 { Err(Errno::from_raw(-r).unwrap_or(Errno::Invalid)) } else { Ok(r as u64) }
+}
+
+pub fn exit(code: i64) -> ! {
+    let _ = syscall(Sys::Exit, [code as u64, 0, 0, 0]);
+    unreachable!()
+}
+pub fn write(fd: u64, data: &[u8]) -> Result<usize> {
+    syscall(Sys::Write, [fd, data.as_ptr() as u64, data.len() as u64, 0]).map(|n| n as usize)
+}
+pub fn write_all(fd: u64, mut data: &[u8]) -> Result<()> {
+    while !data.is_empty() {
+        match write(fd, data)? {
+            0 => return Err(Errno::Io),
+            n => data = &data[n..],
+        }
+    }
+    Ok(())
+}
+pub fn read(fd: u64, buf: &mut [u8]) -> Result<usize> {
+    syscall(Sys::Read, [fd, buf.as_mut_ptr() as u64, buf.len() as u64, 0]).map(|n| n as usize)
+}
+pub fn open(path: &str, flags: u64) -> Result<u64> {
+    syscall(Sys::Open, [path.as_ptr() as u64, path.len() as u64, flags, 0])
+}
+pub fn close(fd: u64) -> Result<()> {
+    syscall(Sys::Close, [fd, 0, 0, 0]).map(drop)
+}
+pub fn seek(fd: u64, to: u64) -> Result<()> {
+    syscall(Sys::Seek, [fd, to, 0, 0]).map(drop)
+}
+pub fn spawn(path: &str, args: &str) -> Result<u64> {
+    syscall(Sys::Spawn, [path.as_ptr() as u64, path.len() as u64, args.as_ptr() as u64, args.len() as u64])
+}
+/// Wait for child `pid`, or any child if it is 0. Returns (pid, exit code).
+pub fn wait(pid: u64) -> Result<(u64, i64)> {
+    let mut code = 0i64;
+    let pid = syscall(Sys::Wait, [pid, &raw mut code as u64, 0, 0])?;
+    Ok((pid, code))
+}
+pub fn yield_now() {
+    let _ = syscall(Sys::Yield, [0; 4]);
+}
+pub fn sleep_ms(ms: u64) {
+    let _ = syscall(Sys::Sleep, [ms, 0, 0, 0]);
+}
+pub fn pid() -> u64 {
+    syscall(Sys::GetPid, [0; 4]).unwrap_or(0)
+}
+pub fn uptime_ms() -> u64 {
+    syscall(Sys::Uptime, [0; 4]).unwrap_or(0)
+}
+pub fn grow_heap(bytes: u64) -> Result<*mut u8> {
+    syscall(Sys::GrowHeap, [bytes, 0, 0, 0]).map(|p| p as *mut u8)
+}
+pub fn unlink(path: &str) -> Result<()> {
+    syscall(Sys::Unlink, [path.as_ptr() as u64, path.len() as u64, 0, 0]).map(drop)
+}
+pub fn mkdir(path: &str) -> Result<()> {
+    syscall(Sys::Mkdir, [path.as_ptr() as u64, path.len() as u64, 0, 0]).map(drop)
+}
+pub fn read_dir(fd: u64) -> Result<Option<DirEntry>> {
+    let mut e = DirEntry::EMPTY;
+    let n = syscall(Sys::ReadDir, [fd, &raw mut e as u64, 0, 0])?;
+    Ok((n == 1).then_some(e))
+}
+pub fn lower_weight(weight: u64) -> Result<u64> {
+    syscall(Sys::LowerWeight, [weight, 0, 0, 0])
+}
+
+pub struct Stdout;
+impl fmt::Write for Stdout {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        write_all(1, s.as_bytes()).map_err(|_| fmt::Error)
+    }
+}
+#[macro_export]
+macro_rules! print {
+    ($($t:tt)*) => {{ use core::fmt::Write; let _ = write!($crate::Stdout, $($t)*); }};
+}
+#[macro_export]
+macro_rules! println {
+    ($($t:tt)*) => {{ use core::fmt::Write; let _ = writeln!($crate::Stdout, $($t)*); }};
+}
+
+/// Define the program's entry point: `entry!(main)` with `fn main(args: &str) -> i64`.
+#[macro_export]
+macro_rules! entry {
+    ($main:path) => {
+        #[no_mangle]
+        extern "C" fn _start(args: *const u8, len: usize) -> ! {
+            let args = unsafe { core::slice::from_raw_parts(args, len) };
+            $crate::exit($main(core::str::from_utf8(args).unwrap_or("")))
+        }
+    };
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    println!("{info}");
+    exit(101)
+}
