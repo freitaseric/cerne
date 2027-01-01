@@ -16,14 +16,6 @@ pub unsafe fn inb(port: u16) -> u8 {
     asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack, preserves_flags));
     v
 }
-pub unsafe fn outw(port: u16, v: u16) {
-    asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack, preserves_flags));
-}
-pub unsafe fn inw(port: u16) -> u16 {
-    let v: u16;
-    asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack, preserves_flags));
-    v
-}
 pub unsafe fn outl(port: u16, v: u32) {
     asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags));
 }

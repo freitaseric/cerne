@@ -8,6 +8,7 @@ mod arch;
 mod drivers;
 mod file;
 mod fs;
+mod ipc;
 mod mm;
 mod multiboot;
 mod process;
@@ -18,7 +19,7 @@ mod syscall;
 use abi::{Errno, O_READ, O_WRITE};
 use alloc::{boxed::Box, format, vec};
 use drivers::{serial, Device};
-use file::OpenFile;
+use file::{Handle, OpenFile};
 use multiboot::BootInfo;
 
 /// First Rust code, called by boot.s with interrupts off.
@@ -37,7 +38,7 @@ extern "C" fn kernel_main(magic: u32, info: u32) -> ! {
 
     sched::init();
     let boot = Box::into_raw(Box::new(boot));
-    sched::spawn("kernel", start_system, boot as u64, None, vec![]).expect("first thread");
+    sched::spawn("kernel", start_system, boot as u64, None, vec![], vec![]).expect("first thread");
     sched::idle()
 }
 
@@ -68,14 +69,18 @@ extern "C" fn start_system(boot: u64) -> ! {
     let options = boot.command_line.as_str();
     let option = |key: &str| options.split(' ').find_map(|o| o.strip_prefix(key)?.strip_prefix('='));
 
-    drivers::init();
-    mount_all(&boot).expect("mounting file systems");
-    if options.split(' ').any(|o| o == "selftest") {
+    let test = options.split(' ').any(|o| o == "selftest");
+
+    // Programs first: some of them are drivers.
+    mount_memory(&boot).expect("mounting file systems");
+    drivers::init(test);
+    mount_disk().expect("mounting the disk");
+    if test {
         drivers::self_test();
     }
 
     let program = option("init").unwrap_or("/bin/sh");
-    let console = |flags| OpenFile::open("/dev/console", flags).ok();
+    let console = |flags| OpenFile::open("/dev/console", flags).ok().map(Handle::File);
     let files = vec![console(O_READ), console(O_WRITE), console(O_WRITE)];
     log!("starting {program}");
     let init = process::spawn(program, b"", files).unwrap_or_else(|e| panic!("cannot start {program}: {e:?}"));
@@ -95,7 +100,7 @@ extern "C" fn start_system(boot: u64) -> ! {
     arch::halt_forever()
 }
 
-fn mount_all(boot: &BootInfo) -> Result<(), Errno> {
+fn mount_memory(boot: &BootInfo) -> Result<(), Errno> {
     fs::mount("/", fs::ramfs::new())?;
     for (dir, root) in [("/dev", fs::devfs::new()), ("/sys", fs::sysfs::new())] {
         fs::create(dir, fs::Kind::Dir)?;
@@ -113,6 +118,10 @@ fn mount_all(boot: &BootInfo) -> Result<(), Errno> {
         mm::frame::release_reserved(start, end);
     }
 
+    Ok(())
+}
+
+fn mount_disk() -> Result<(), Errno> {
     for (name, device) in drivers::devices() {
         let Device::Block(disk) = device else { continue };
         match fs::cfs::mount(disk) {

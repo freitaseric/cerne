@@ -19,7 +19,7 @@ qemu() { # disk, kernel command line, extra options
     qemu-system-x86_64 -m 128M -cpu max -display none -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -drive "file=$disk,format=raw,if=ide" \
-        -kernel $bin/kernel -initrd "$bin/sh,$bin/selftest" -append "exit=qemu $options" "$@"
+        -kernel $bin/kernel -initrd "$bin/sh,$bin/ide,$bin/selftest" -append "exit=qemu $options" "$@"
 }
 
 case "${1:-}" in
@@ -34,7 +34,7 @@ test)
     for boot in 1 2; do
         echo "--- boot $boot"
         code=0
-        timeout 180 "$0" _boot | tee build/boot$boot.log || code=${PIPESTATUS[0]}
+        timeout 400 "$0" _boot | tee build/boot$boot.log || code=${PIPESTATUS[0]}
         [ $code = 33 ] || { echo "FAILED (status $code)"; exit 1; }
         grep -q "boot count on this disk: $boot" build/boot$boot.log || { echo "FAILED: data did not survive"; exit 1; }
     done
@@ -44,12 +44,13 @@ _boot)
 iso)
     rm -rf build/iso
     mkdir -p build/iso/boot/grub
-    cp $bin/kernel $bin/sh $bin/selftest build/iso/boot/
+    cp $bin/kernel $bin/sh $bin/ide $bin/selftest build/iso/boot/
     cat > build/iso/boot/grub/grub.cfg <<'CFG'
 set timeout=2
 menuentry "Cerne" {
     multiboot /boot/kernel
     module /boot/sh sh
+    module /boot/ide ide
     module /boot/selftest selftest
 }
 CFG

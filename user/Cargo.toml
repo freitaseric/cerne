@@ -20,5 +20,10 @@ name = "selftest"
 test = false
 bench = false
 
+[[bin]]
+name = "ide"
+test = false
+bench = false
+
 [dependencies]
 abi = { path = "../abi" }

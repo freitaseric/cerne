@@ -1,11 +1,12 @@
 //! Loading ELF programs and starting them in user mode.
 use crate::arch::{self, TrapFrame};
-use crate::file::OpenFile;
+use crate::file::Handle;
 use crate::fs;
 use crate::mm::user::{UserMemory, STACK_TOP};
 use crate::sched::{self, limits, Pid};
 use abi::Errno;
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
+use core::ops::Range;
 
 const MAX_PROGRAM: u64 = 8 << 20;
 
@@ -64,9 +65,13 @@ extern "C" fn start_user(frame: u64) -> ! {
     unsafe { arch::enter_user(&frame) }
 }
 
-/// Start `path` as a child of the current task. The program receives a pointer
-/// to `args` and its length as its two parameters.
-pub fn spawn(path: &str, args: &[u8], files: Vec<Option<Arc<OpenFile>>>) -> Result<Pid, Errno> {
+/// Start `path` as a child of the current task.
+pub fn spawn(path: &str, args: &[u8], files: Vec<Option<Handle>>) -> Result<Pid, Errno> {
+    let image = read_image(path)?;
+    spawn_image(path.rsplit('/').next().unwrap_or(path), &image, args, files, Vec::new())
+}
+
+pub fn read_image(path: &str) -> Result<Vec<u8>, Errno> {
     let node = fs::resolve(path)?;
     if node.kind() == fs::Kind::Dir {
         return Err(Errno::IsDir);
@@ -86,16 +91,22 @@ pub fn spawn(path: &str, args: &[u8], files: Vec<Option<Arc<OpenFile>>>) -> Resu
         }
     }
 
+    Ok(image)
+}
+
+/// The program receives a pointer to `args` and its length as its two
+/// parameters. `ports` are I/O ports it may use directly.
+pub fn spawn_image(
+    name: &str, image: &[u8], args: &[u8], files: Vec<Option<Handle>>, ports: Vec<Range<u16>>,
+) -> Result<Pid, Errno> {
     let mut memory = UserMemory::new(limits::PAGES)?;
-    let entry = load_elf(&image, &mut memory)?;
-    drop(image);
+    let entry = load_elf(image, &mut memory)?;
     let args_at = STACK_TOP - args.len() as u64;
     memory.copy_out(args_at, args)?;
     // The ABI expects the stack as it is right after a call instruction.
     let rsp = (args_at & !15) - 8;
 
     let frame = Box::into_raw(Box::new(TrapFrame::user(entry, rsp, (args_at, args.len() as u64))));
-    let name = path.rsplit('/').next().unwrap_or(path);
-    sched::spawn(name, start_user, frame as u64, Some(memory), files)
+    sched::spawn(name, start_user, frame as u64, Some(memory), files, ports)
         .inspect_err(|_| drop(unsafe { Box::from_raw(frame) }))
 }

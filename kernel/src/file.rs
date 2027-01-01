@@ -1,9 +1,18 @@
 //! Open files: what a process's file descriptors refer to.
 use crate::fs::{self, Kind, Node};
+use crate::ipc::{Endpoint, ServerEnd};
 use crate::sched::{limits, Task};
 use crate::sync::SpinLock;
 use abi::{Errno, O_CREATE, O_READ, O_TRUNC, O_WRITE};
 use alloc::sync::Arc;
+
+/// What a descriptor refers to.
+#[derive(Clone)]
+pub enum Handle {
+    File(Arc<OpenFile>),
+    Server(Arc<ServerEnd>),
+    Client(Arc<Endpoint>),
+}
 
 pub struct OpenFile {
     pub node: Arc<dyn Node>,
@@ -70,7 +79,7 @@ impl OpenFile {
 }
 
 impl Task {
-    pub fn add_file(&self, file: Arc<OpenFile>) -> Result<u64, Errno> {
+    pub fn add_handle(&self, handle: Handle) -> Result<u64, Errno> {
         let mut files = self.files.lock();
         let fd = match files.iter().position(Option::is_none) {
             Some(free) => free,
@@ -83,10 +92,16 @@ impl Task {
                 return Err(Errno::Quota);
             }
         };
-        files[fd] = Some(file);
+        files[fd] = Some(handle);
         Ok(fd as u64)
     }
     pub fn file(&self, fd: u64) -> Result<Arc<OpenFile>, Errno> {
+        match self.handle(fd)? {
+            Handle::File(f) => Ok(f),
+            _ => Err(Errno::BadFd),
+        }
+    }
+    pub fn handle(&self, fd: u64) -> Result<Handle, Errno> {
         self.files.lock().get(fd as usize).cloned().flatten().ok_or(Errno::BadFd)
     }
     pub fn close(&self, fd: u64) -> Result<(), Errno> {

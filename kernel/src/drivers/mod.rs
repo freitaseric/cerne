@@ -7,6 +7,7 @@
 //! offered to all drivers.
 mod ide;
 mod pci;
+mod service;
 pub mod serial;
 mod virtual_devices;
 
@@ -16,6 +17,7 @@ use abi::Errno;
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::fmt;
 use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub const SECTOR: usize = 512;
 
@@ -52,6 +54,8 @@ pub struct DeviceInfo {
     pub location: String,
     /// Port-mapped base addresses, 0 where absent.
     pub bars: [u16; 6],
+    /// Interrupt line set up by the firmware, 0 if none.
+    pub irq: u8,
 }
 
 impl fmt::Display for DeviceInfo {
@@ -156,9 +160,16 @@ pub fn devices() -> Vec<(String, Device)> {
     DEVICES.lock().clone()
 }
 
-pub fn init() {
+static TEST_MODE: AtomicBool = AtomicBool::new(false);
+fn test_mode() -> bool {
+    TEST_MODE.load(Relaxed)
+}
+
+/// With `test`, drivers that run as processes crash when a test asks for it.
+pub fn init(test: bool) {
+    TEST_MODE.store(test, Relaxed);
     for name in ["serial", "virtual"] {
-        add_hardware(DeviceInfo { id: DeviceId::Platform(name), location: "platform".into(), bars: [0; 6] });
+        add_hardware(DeviceInfo { id: DeviceId::Platform(name), location: "platform".into(), bars: [0; 6], irq: 0 });
     }
     pci::scan(add_hardware);
     register_driver(&serial::SerialDriver);
@@ -175,12 +186,13 @@ pub fn report() -> String {
     for (r, owner) in ports {
         out += &format!("ports {:#06x}..{:#06x} {owner}\n", r.start, r.end);
     }
-    out
+    out + &service::report()
 }
 
 /// Checks that resource conflicts are refused and that a failed probe leaves
 /// nothing behind. Run by the test suite.
 pub fn self_test() {
+    service::self_test();
     struct Greedy;
     impl Driver for Greedy {
         fn name(&self) -> &'static str {
@@ -196,7 +208,7 @@ pub fn self_test() {
         }
     }
     register_driver(&Greedy);
-    add_hardware(DeviceInfo { id: DeviceId::Platform("greedy-test"), location: "test".into(), bars: [0; 6] });
+    add_hardware(DeviceInfo { id: DeviceId::Platform("greedy-test"), location: "test".into(), bars: [0; 6], irq: 0 });
     assert!(device("greedy").is_none(), "failed probe left a device behind");
     assert!(PORTS.lock().iter().all(|p| p.1 != "greedy-test"), "failed probe kept its ports");
 }

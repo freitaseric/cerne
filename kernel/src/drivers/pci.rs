@@ -47,6 +47,7 @@ pub fn scan(mut found: impl FnMut(DeviceInfo)) {
                         },
                         location: format!("pci {bus:02x}:{slot:02x}.{f}"),
                         bars,
+                        irq: read(bus, slot, f, 0x3C) as u8,
                     });
                 }
                 f += 1;
