@@ -29,6 +29,10 @@ pub trait BlockDevice: Send + Sync {
     fn sectors(&self) -> u64;
     fn read(&self, sector: u64, buf: &mut [u8]) -> Result<(), Errno>;
     fn write(&self, sector: u64, data: &[u8]) -> Result<(), Errno>;
+    /// A drive whose medium can be changed. Its size is 0 while it is empty.
+    fn is_removable(&self) -> bool {
+        false
+    }
     /// Return once all earlier writes would survive a power cut.
     fn flush(&self) -> Result<(), Errno>;
 }

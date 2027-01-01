@@ -1,4 +1,5 @@
-//! Driver for IDE/ATA disks: programmed I/O, 28-bit addressing (up to 128 GiB).
+//! Driver for IDE/ATA disks (programmed I/O, 28-bit addressing, so up to
+//! 128 GiB) and for reading discs in ATAPI CD drives.
 //!
 //! An ordinary process. The kernel has granted it the controller's ports and
 //! interrupt lines, and sends requests to descriptor DRIVER_FD. It may crash at
@@ -34,8 +35,14 @@ struct Channel {
 struct Disk {
     channel: Channel,
     slave: bool,
-    sectors: u64,
+    /// None for a CD drive
+    sectors: Option<u64>,
 }
+
+const IDENTIFY_PACKET: u8 = 0xA1;
+const PACKET: u8 = 0xA0;
+/// CD blocks hold this many bytes.
+const CD_BLOCK: usize = 2048;
 
 fn main(args: &str) -> i64 {
     let mut disks = [None; block::UNITS as usize];
@@ -59,6 +66,7 @@ fn main(args: &str) -> i64 {
         m.op = 0;
         match result {
             Ok(Answer::Value(v)) => m.args[0] = v,
+            Ok(Answer::Info(sectors, cd)) => m.args = [sectors, cd as u64, 0],
             Ok(Answer::Data(n)) => m.len = n as u64,
             Err(e) => m.op = e as u32,
         }
@@ -69,6 +77,7 @@ fn main(args: &str) -> i64 {
 
 enum Answer {
     Value(u64),
+    Info(u64, bool),
     Data(usize),
 }
 
@@ -76,17 +85,28 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
     let [unit, sector, count] = m.args;
     let disk = disks.get(unit as usize).copied().flatten();
     if m.op == block::INFO {
-        return Ok(Answer::Value(disk.map_or(0, |d| d.sectors)));
+        return Ok(match disk {
+            None => Answer::Info(0, false),
+            Some(Disk { sectors: Some(n), .. }) => Answer::Info(n, false),
+            Some(d) => Answer::Info(d.disc_size().unwrap_or(0), true),
+        });
     }
     let disk = disk.ok_or(Errno::NotFound)?;
     let ch = disk.channel;
+    let Some(sectors) = disk.sectors else {
+        let len = count as usize * SECTOR;
+        if m.op != block::READ || count == 0 || len > buf.len() {
+            return Err(Errno::Invalid);
+        }
+        return disk.read_disc(sector, &mut buf[..len]).map(|_| Answer::Data(len));
+    };
     if m.op == block::FLUSH {
         ch.command(disk.slave, 0, 0, FLUSH)?;
         return ch.wait(false).map(|_| Answer::Value(0));
     }
     let len = count as usize * SECTOR;
     let end = sector.checked_add(count).ok_or(Errno::Invalid)?;
-    if count == 0 || count > 128 || len > buf.len() || end > disk.sectors {
+    if count == 0 || count > 128 || len > buf.len() || end > sectors {
         return Err(Errno::Invalid);
     }
     let data = &mut buf[..len];
@@ -193,18 +213,97 @@ impl Channel {
     fn identify(self, slave: bool) -> Option<Disk> {
         outb(self.io + 6, 0xE0 | (slave as u8) << 4);
         self.settle();
-        if matches!(self.status(), 0 | 0xFF) {
-            return None; // nothing attached
+        // CD drives leave a signature after a reset, and their status stays 0
+        // until the first command. Otherwise, 0 and 0xFF mean no drive.
+        let is_cd = || (inb(self.io + 4), inb(self.io + 5)) == (0x14, 0xEB);
+        if self.status() == 0xFF || self.status() == 0 && !is_cd() {
+            return None;
         }
         self.command(slave, 0, 0, IDENTIFY).ok()?;
         self.settle();
         if self.status() == 0 {
             return None;
         }
-        self.wait(true).ok()?; // CD drives report an error here
+        if self.wait(true).is_err() {
+            // CD drives refuse this command.
+            if !is_cd() {
+                return None;
+            }
+            self.command(slave, 0, 0, IDENTIFY_PACKET).ok()?;
+            self.wait(true).ok()?;
+            read_words(self.io, &mut [0; SECTOR]);
+            return Some(Disk { channel: self, slave, sectors: None });
+        }
         let mut id = [0; SECTOR];
         read_words(self.io, &mut id);
         let sectors = u32::from_le_bytes(id[120..124].try_into().unwrap()) as u64;
-        (sectors > 0).then_some(Disk { channel: self, slave, sectors })
+        (sectors > 0).then_some(Disk { channel: self, slave, sectors: Some(sectors) })
+    }
+}
+
+impl Disk {
+    /// Send a command packet to a CD drive and fill `out` with its answer.
+    fn packet(&self, command: [u8; 12], out: &mut [u8]) -> Result<()> {
+        let ch = self.channel;
+        let _ = ch.wait(false);
+        outb(ch.io + 6, 0xA0 | (self.slave as u8) << 4);
+        ch.settle();
+        outb(ch.io + 1, 0); // data through the data port
+        outb(ch.io + 4, CD_BLOCK as u8);
+        outb(ch.io + 5, (CD_BLOCK >> 8) as u8);
+        outb(ch.io + 7, PACKET);
+        ch.wait(true)?;
+        write_words(ch.io, &command);
+        let mut done = 0;
+        loop {
+            ch.wait(false)?;
+            if ch.status() & DATA_READY == 0 {
+                return if done == out.len() { Ok(()) } else { Err(Errno::Io) };
+            }
+            // The drive decides how much comes at once.
+            let n = u16::from_le_bytes([inb(ch.io + 4), inb(ch.io + 5)]) as usize;
+            if n == 0 || n % 2 != 0 || n > out.len() - done {
+                ch.reset(); // out of step: start over with a clean state
+                return Err(Errno::Io);
+            }
+            read_words(ch.io, &mut out[done..done + n]);
+            done += n;
+        }
+    }
+    /// Like `packet`. After a change of disc, drives refuse a few commands
+    /// until they have been asked why.
+    fn insist(&self, command: [u8; 12], out: &mut [u8]) -> Result<()> {
+        for _ in 0..4 {
+            if self.packet(command, out).is_ok() {
+                return Ok(());
+            }
+            let _ = self.packet([3, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0], &mut [0; 18]);
+        }
+        Err(Errno::Io)
+    }
+    /// In sectors of 512 bytes. Fails without a disc.
+    fn disc_size(&self) -> Result<u64> {
+        let mut r = [0; 8];
+        self.insist([0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut r)?;
+        let last = u32::from_be_bytes([r[0], r[1], r[2], r[3]]) as u64;
+        if u32::from_be_bytes([r[4], r[5], r[6], r[7]]) != CD_BLOCK as u32 {
+            return Err(Errno::Io); // an audio disc
+        }
+        Ok((last + 1) * (CD_BLOCK / SECTOR) as u64)
+    }
+    fn read_disc(&self, sector: u64, out: &mut [u8]) -> Result<()> {
+        let start = sector.checked_mul(SECTOR as u64).ok_or(Errno::Invalid)?;
+        let mut block = [0; CD_BLOCK];
+        let mut done = 0;
+        while done < out.len() {
+            let at = start + done as u64;
+            let lba = u32::try_from(at / CD_BLOCK as u64).map_err(|_| Errno::Invalid)?.to_be_bytes();
+            self.insist([0x28, 0, lba[0], lba[1], lba[2], lba[3], 0, 0, 1, 0, 0, 0], &mut block)?;
+            let skip = (at % CD_BLOCK as u64) as usize;
+            let n = (CD_BLOCK - skip).min(out.len() - done);
+            out[done..done + n].copy_from_slice(&block[skip..skip + n]);
+            done += n;
+        }
+        Ok(())
     }
 }

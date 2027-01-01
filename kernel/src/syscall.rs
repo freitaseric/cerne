@@ -125,6 +125,7 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
             me.with_memory(|m| m.copy_out(a, &raw))?;
             me.add_handle(Handle::Memory(memory))
         }
+        Sys::PrepareDisk => crate::prepare_disk(&path(me, a, b)?).map(|_| 0),
         Sys::Duplicate => me.set_handle(b, me.handle(a)?).map(|_| 0),
         Sys::Call => {
             let Handle::Client(endpoint) = me.handle(a)? else { return Err(Errno::BadFd) };

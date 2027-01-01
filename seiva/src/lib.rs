@@ -1,0 +1,76 @@
+//! Seiva: declarative user interfaces, in the style of Jetpack Compose.
+//!
+//! An application is a function that describes the whole window for the current
+//! state. When state changes, the function runs again ("recomposition") and
+//! the window is updated. There are no widgets to keep in sync by hand.
+//!
+//! ```ignore
+//! #![cfg_attr(target_os = "none", no_std, no_main)]
+//! use seiva::prelude::*;
+//!
+//! seiva::app! { id: "contador", title: "Contador", size: (240, 120), content: contador }
+//!
+//! fn contador(ui: &mut Ui) {
+//!     let n = ui.remember(|| 0);
+//!     ui.column(Modifier::new().padding(16).gap(8), |ui| {
+//!         ui.text(format!("Cliques: {}", n.get()));
+//!         ui.button("Somar", move || n.update(|n| *n += 1));
+//!     });
+//! }
+//! ```
+//!
+//! The same source runs on Cerne and, for development, on Linux, Windows and
+//! macOS. Unlike Compose, every recomposition runs the whole function.
+#![cfg_attr(target_os = "none", no_std)]
+
+#[doc(hidden)]
+pub extern crate alloc;
+
+mod layout;
+mod modifier;
+mod platform;
+mod runtime;
+mod state;
+pub mod storage;
+mod ui;
+
+pub use modifier::{Align, Arrange, Modifier};
+#[doc(hidden)]
+pub use platform::launch;
+#[cfg(target_os = "none")]
+#[doc(hidden)]
+pub use user;
+pub use runtime::{Content, TestWindow};
+pub use state::State;
+pub use ui::Ui;
+
+/// Colors of the default theme
+pub mod theme {
+    pub use canvas::color::{ACCENT, DANGER, FAINT, INK, LINE, PANEL, PAPER, SELECTED};
+    pub const ON_ACCENT: u32 = 0xFFFFFF;
+    pub const FIELD: u32 = 0xFFFFFF;
+}
+
+pub mod prelude {
+    pub use crate::{storage, theme, Align, Arrange, Modifier, State, Ui};
+    pub use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
+    extern crate alloc;
+}
+
+/// Define the application. `id` names the place where `storage` keeps its
+/// files; use the same as in cerne.txt.
+#[macro_export]
+macro_rules! app {
+    (id: $id:expr, title: $title:expr, size: ($w:expr, $h:expr), content: $content:path $(,)?) => {
+        #[cfg(target_os = "none")]
+        #[no_mangle]
+        extern "C" fn _start(_args: *const u8, _len: usize) -> ! {
+            $crate::launch($id, $title, $w, $h, $content);
+            $crate::user::exit(0)
+        }
+        #[cfg(not(target_os = "none"))]
+        fn main() {
+            $crate::launch($id, $title, $w, $h, $content);
+        }
+    };
+}

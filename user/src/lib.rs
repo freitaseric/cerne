@@ -148,6 +148,9 @@ pub fn display() -> Result<(DisplayInfo, u64)> {
 pub fn duplicate(fd: u64, target: u64) -> Result<()> {
     syscall(Sys::Duplicate, [fd, target, 0, 0]).map(drop)
 }
+pub fn prepare_disk(name: &str) -> Result<()> {
+    syscall(Sys::PrepareDisk, [name.as_ptr() as u64, name.len() as u64, 0, 0]).map(drop)
+}
 /// Collect children that have finished, without waiting.
 pub fn reap() {
     let mut code = 0i64;

@@ -1,0 +1,5 @@
+# What the installer shows. The id must be the same as in src/main.rs.
+id = tarefas
+name = Tarefas
+version = 1.0.0
+summary = Lista de tarefas simples. Exemplo da biblioteca Seiva.

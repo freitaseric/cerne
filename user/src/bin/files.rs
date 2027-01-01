@@ -127,7 +127,7 @@ fn main(args: &str) -> i64 {
         match event {
             Event::Close => return 0,
             Event::Focus(true) => f.load(), // others may have changed something
-            Event::Wheel(n) => {
+            Event::Wheel { by: n, .. } => {
                 let most = f.entries.len().saturating_sub(ROWS);
                 f.top = f.top.saturating_add_signed(3 * n as isize).min(most);
             }
