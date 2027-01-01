@@ -20,6 +20,7 @@ mod syscall;
 
 use abi::{Errno, O_READ, O_WRITE};
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec};
+use boot::Module;
 use sync::{Mutex, SpinLock};
 use drivers::{serial, Device};
 use file::{Handle, OpenFile};
@@ -30,8 +31,11 @@ use multiboot::BootInfo;
 extern "C" fn kernel_main(magic: u32, info: u32) -> ! {
     serial::early_init();
     log!("Cerne kernel {}", env!("CARGO_PKG_VERSION"));
-    assert!(magic == 0x2BAD_B002, "not started by a Multiboot loader");
-    let boot = unsafe { multiboot::parse(info as u64) };
+    let boot = match magic {
+        0x2BAD_B002 => unsafe { multiboot::parse(info as u64) },
+        boot::MAGIC => unsafe { multiboot::from_loader(info as u64) },
+        _ => panic!("started by an unknown loader, or by another version of ours"),
+    };
 
     arch::segments::init();
     if let Some(fb) = boot.screen {
@@ -42,6 +46,9 @@ extern "C" fn kernel_main(magic: u32, info: u32) -> ! {
     arch::interrupts::init();
     init_memory(&boot);
     arch::enable_write_combining();
+    if let Some(rsdp) = boot.rsdp {
+        log!("ACPI: root pointer at {rsdp:#x}");
+    }
     let (smep, smap) = arch::enable_user_page_protection();
     log!("cpu: SMEP {smep}, SMAP {smap}");
 
@@ -57,12 +64,12 @@ fn init_memory(boot: &BootInfo) {
     }
     // Everything below the end of the kernel, including the BIOS area, plus
     // the programs that the boot loader put into memory.
-    let mut reserved = [(0, 0); multiboot::MAX_MODULES + 1];
+    let mut reserved = [(0, 0); boot::MAX_MODULES + 1];
     reserved[0] = (0, &raw const __bss_end_phys as u64);
     for (r, m) in reserved[1..].iter_mut().zip(&boot.modules[..boot.module_count]) {
-        *r = (m.0, m.1);
+        *r = (m.start, m.end);
     }
-    for &(start, end) in &boot.ram[..boot.ram_count] {
+    for &[start, end] in &boot.ram[..boot.ram_count] {
         mm::frame::add_region(start, end, &reserved);
     }
     mm::paging::init();
@@ -132,7 +139,7 @@ fn mount_memory(boot: &BootInfo) -> Result<(), Errno> {
         fs::create(dir, fs::Kind::Dir)?;
     }
 
-    for &(start, end, ref name) in &boot.modules[..boot.module_count] {
+    for &Module { start, end, ref name } in &boot.modules[..boot.module_count] {
         // Loaders pass "path arguments"; the program's name is what follows the last slash.
         let name = name.as_str().split(' ').next().unwrap_or("").rsplit('/').next().unwrap_or("");
         let image = unsafe { core::slice::from_raw_parts(mm::phys_to_ptr::<u8>(start), (end - start) as usize) };
