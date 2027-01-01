@@ -8,6 +8,16 @@ pela interface gráfica, com o terminal como opção e nunca como requisito.
 pelo instalador, instalar, reiniciar sem a mídia e usar o desktop. Primeiro no
 QEMU, depois num PC de verdade. São as features 1 a 5, 9 a 11 e 14.
 
+## Andamento
+
+Atualizado pela sessão que coordena os agentes.
+
+| Parte | Situação |
+|---|---|
+| F1 | Pronta, PR #7 |
+| F2, F3, 1, 2 | Em andamento |
+| Demais | Na fila |
+
 ## Como rodar os agentes
 
 1. Faça a **fundação** (F1, depois F2 e F3) e junte na `main`. Ela existe para
@@ -224,4 +234,6 @@ A 30 mexe em muitos programas: faça por último, sozinha.
 - **Disco usado:** pode ser apagado, com confirmação explícita (feature 14).
 - **Só UEFI** para instalar. A imagem para BIOS com GRUB (`./run.sh iso`)
   continua, mas sem instalar o sistema.
-- **Agentes autônomos:** não param para perguntar. O merge é seu.
+- **Agentes autônomos:** não param para perguntar.
+- **Merge:** os agentes não fazem. A sessão que coordena junta cada PR na `main`
+  depois que a suíte inteira passa com a `main` atual dentro do branch.
