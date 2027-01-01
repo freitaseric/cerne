@@ -62,3 +62,8 @@ example, `ide.rs` a real one.
 
 A disk is formatted only if it begins with the marker `CERNEFMT`, which
 `run.sh` writes to new images. Any other unknown disk is left alone.
+
+## Origin and license
+
+The initial version was written with AI (Claude, by Anthropic) at the request of
+Eric Freitas Sampaio. Released under the [MIT license](LICENSE).
