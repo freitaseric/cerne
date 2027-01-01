@@ -19,6 +19,8 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 const ATTEMPTS: u32 = 3;
 /// Crashes in a row without one answered request before we give up.
 const MAX_USELESS_STARTS: u64 = 5;
+/// An instance that ran this long counts as useful even without requests.
+const USEFUL_MS: u64 = 10_000;
 const RESTART_WAIT_MS: u64 = 5_000;
 
 struct Link {
@@ -36,6 +38,8 @@ pub struct Service {
     args: String,
     ports: Vec<Range<u16>>,
     irqs: Vec<u8>,
+    /// Given to every instance, after DRIVER_FD
+    handles: Vec<Handle>,
     timeout_ms: u64,
     link: SpinLock<Link>,
     changed: WaitQueue,
@@ -47,7 +51,8 @@ static SERVICES: SpinLock<Vec<Arc<Service>>> = SpinLock::new(Vec::new());
 
 impl Service {
     pub fn start(
-        name: &'static str, program: &str, args: String, ports: Vec<Range<u16>>, irqs: Vec<u8>, timeout_ms: u64,
+        name: &'static str, program: &str, args: String, ports: Vec<Range<u16>>, irqs: Vec<u8>,
+        handles: Vec<Handle>, timeout_ms: u64,
     ) -> Result<Arc<Self>, Errno> {
         let service = Arc::new(Self {
             name,
@@ -55,6 +60,7 @@ impl Service {
             args,
             ports,
             irqs,
+            handles,
             timeout_ms,
             link: SpinLock::new(Link { instance: None, starts: 0, stopped: false }),
             changed: WaitQueue::new(),
@@ -87,7 +93,8 @@ impl Service {
         let server = ipc::endpoint(self.irqs.clone());
         let endpoint = server.0.clone();
         let console = || OpenFile::open("/dev/console", O_WRITE).ok().map(Handle::File);
-        let files = vec![None, console(), console(), Some(Handle::Server(Arc::new(server)))];
+        let mut files = vec![None, console(), console(), Some(Handle::Server(Arc::new(server)))];
+        files.extend(self.handles.iter().cloned().map(Some));
         let pid = process::spawn_image(self.name, &self.image, self.args.as_bytes(), files, self.ports.clone())?;
         let stopped = {
             let mut link = self.link.lock();
@@ -161,6 +168,7 @@ extern "C" fn supervise(arg: u64) -> ! {
         let mut useless = 0;
         while !service.stopped() {
             let before = service.answered.load(Relaxed);
+            let started = sched::uptime_ms();
             match service.start_instance() {
                 Ok(pid) => {
                     let code = sched::wait(Some(pid)).map_or(0, |r| r.1);
@@ -177,7 +185,7 @@ extern "C" fn supervise(arg: u64) -> ! {
                 }
                 Err(e) => log!("driver {} cannot start: {e:?}", service.name),
             }
-            if service.answered.load(Relaxed) != before {
+            if service.answered.load(Relaxed) != before || sched::uptime_ms() - started > USEFUL_MS {
                 useless = 0;
             } else {
                 useless += 1;
@@ -270,7 +278,7 @@ impl BlockDevice for RemoteDisk {
 
 /// A driver that never works must not be restarted forever.
 pub fn self_test() {
-    let s = Service::start("hopeless-test", "/bin/selftest", "exit 3".into(), vec![], vec![], 1000).expect("starting");
+    let s = Service::start("hopeless-test", "/bin/selftest", "exit 3".into(), vec![], vec![], vec![], 1000).expect("starting");
     assert!(disks(&s).is_err(), "a useless driver was believed");
     s.changed.wait_limited(FOREVER, false, || s.stopped().then_some(())).unwrap();
     s.stop();

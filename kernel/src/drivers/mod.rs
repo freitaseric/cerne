@@ -5,14 +5,17 @@
 //! of the kernel uses without knowing the hardware. Matching works in either
 //! order: a new driver is offered all unbound devices, and a new device is
 //! offered to all drivers.
+mod clock;
+mod graphics;
 mod ide;
 mod pci;
+mod ps2;
 mod service;
 pub mod serial;
 mod virtual_devices;
 
 use crate::arch::interrupts;
-use crate::sync::{Mutex, SpinLock};
+use crate::sync::{Mutex, SpinLock, WaitQueue};
 use abi::Errno;
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::fmt;
@@ -33,6 +36,13 @@ pub trait BlockDevice: Send + Sync {
 pub trait CharDevice: Send + Sync {
     fn read(&self, buf: &mut [u8]) -> Result<usize, Errno>;
     fn write(&self, data: &[u8]) -> Result<usize, Errno>;
+    /// For polling, as in `fs::Node`
+    fn queue(&self) -> Option<&WaitQueue> {
+        None
+    }
+    fn is_ready(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -54,6 +64,8 @@ pub struct DeviceInfo {
     pub location: String,
     /// Port-mapped base addresses, 0 where absent.
     pub bars: [u16; 6],
+    /// Memory-mapped base addresses, 0 where absent or above 4 GiB.
+    pub memory: [u64; 6],
     /// Interrupt line set up by the firmware, 0 if none.
     pub irq: u8,
 }
@@ -168,13 +180,16 @@ fn test_mode() -> bool {
 /// With `test`, drivers that run as processes crash when a test asks for it.
 pub fn init(test: bool) {
     TEST_MODE.store(test, Relaxed);
-    for name in ["serial", "virtual"] {
-        add_hardware(DeviceInfo { id: DeviceId::Platform(name), location: "platform".into(), bars: [0; 6], irq: 0 });
+    for name in ["serial", "virtual", "clock", "ps2"] {
+        add_hardware(DeviceInfo { id: DeviceId::Platform(name), location: "platform".into(), bars: [0; 6], memory: [0; 6], irq: 0 });
     }
     pci::scan(add_hardware);
     register_driver(&serial::SerialDriver);
     register_driver(&virtual_devices::VirtualDriver);
+    register_driver(&graphics::BochsDriver);
+    register_driver(&clock::ClockDriver);
     register_driver(&ide::IdeDriver);
+    register_driver(&ps2::Ps2Driver);
 }
 
 pub fn report() -> String {
@@ -208,7 +223,7 @@ pub fn self_test() {
         }
     }
     register_driver(&Greedy);
-    add_hardware(DeviceInfo { id: DeviceId::Platform("greedy-test"), location: "test".into(), bars: [0; 6], irq: 0 });
+    add_hardware(DeviceInfo { id: DeviceId::Platform("greedy-test"), location: "test".into(), bars: [0; 6], memory: [0; 6], irq: 0 });
     assert!(device("greedy").is_none(), "failed probe left a device behind");
     assert!(PORTS.lock().iter().all(|p| p.1 != "greedy-test"), "failed probe kept its ports");
 }

@@ -5,19 +5,22 @@
 extern crate alloc;
 
 mod arch;
+mod display;
 mod drivers;
 mod file;
 mod fs;
 mod ipc;
 mod mm;
 mod multiboot;
+mod pipe;
 mod process;
 mod sched;
 mod sync;
 mod syscall;
 
 use abi::{Errno, O_READ, O_WRITE};
-use alloc::{boxed::Box, format, vec};
+use alloc::{boxed::Box, format, string::String, vec};
+use sync::SpinLock;
 use drivers::{serial, Device};
 use file::{Handle, OpenFile};
 use multiboot::BootInfo;
@@ -31,8 +34,14 @@ extern "C" fn kernel_main(magic: u32, info: u32) -> ! {
     let boot = unsafe { multiboot::parse(info as u64) };
 
     arch::segments::init();
+    if let Some(fb) = boot.screen {
+        if let Err(e) = display::attach(fb) {
+            log!("cannot use the boot loader's screen: {e:?}");
+        }
+    }
     arch::interrupts::init();
     init_memory(&boot);
+    arch::enable_write_combining();
     let (smep, smap) = arch::enable_user_page_protection();
     log!("cpu: SMEP {smep}, SMAP {smap}");
 
@@ -67,6 +76,7 @@ fn init_memory(boot: &BootInfo) {
 extern "C" fn start_system(boot: u64) -> ! {
     let boot = unsafe { Box::from_raw(boot as *mut BootInfo) };
     let options = boot.command_line.as_str();
+    *OPTIONS.lock() = options.into();
     let option = |key: &str| options.split(' ').find_map(|o| o.strip_prefix(key)?.strip_prefix('='));
 
     let test = options.split(' ').any(|o| o == "selftest");
@@ -79,7 +89,7 @@ extern "C" fn start_system(boot: u64) -> ! {
         drivers::self_test();
     }
 
-    let program = option("init").unwrap_or("/bin/sh");
+    let program = option("init").unwrap_or("/bin/init");
     let console = |flags| OpenFile::open("/dev/console", flags).ok().map(Handle::File);
     let files = vec![console(O_READ), console(O_WRITE), console(O_WRITE)];
     log!("starting {program}");
@@ -98,6 +108,12 @@ extern "C" fn start_system(boot: u64) -> ! {
         unsafe { arch::outb(0xF4, if code == 0 { 0x10 } else { 0x11 }) };
     }
     arch::halt_forever()
+}
+
+static OPTIONS: SpinLock<String> = SpinLock::new(String::new());
+/// The kernel's command line, as /sys/options.
+pub fn options() -> String {
+    OPTIONS.lock().clone() + "\n"
 }
 
 fn mount_memory(boot: &BootInfo) -> Result<(), Errno> {

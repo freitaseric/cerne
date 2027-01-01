@@ -51,6 +51,13 @@ impl<T> SpinLock<T> {
         assert!(!self.held.swap(true, Acquire), "spinlock taken twice");
         SpinGuard { lock: self, _irq: irq }
     }
+    /// The data without locking, for the last words of a dying kernel.
+    /// # Safety
+    /// Nothing else may run any more.
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn force(&self) -> &mut T {
+        &mut *self.data.get()
+    }
 }
 impl<T> Deref for SpinGuard<'_, T> {
     type Target = T;
@@ -98,29 +105,9 @@ impl WaitQueue {
     /// Like `wait_for`, but gives up after a time and, if `interruptible`, when
     /// the waiting process is killed.
     pub fn wait_limited<R>(
-        &self, timeout_ms: u64, interruptible: bool, mut ready: impl FnMut() -> Option<R>,
+        &self, timeout_ms: u64, interruptible: bool, ready: impl FnMut() -> Option<R>,
     ) -> Result<R, Errno> {
-        let deadline = (timeout_ms != FOREVER).then(|| sched::deadline(timeout_ms));
-        let result = loop {
-            let _irq = IrqGuard::new();
-            if let Some(r) = ready() {
-                break Ok(r);
-            }
-            if interruptible && sched::current_killed() {
-                break Err(Errno::Interrupted);
-            }
-            if let Some(d) = deadline {
-                if !sched::set_alarm(d) {
-                    break Err(Errno::TimedOut);
-                }
-            }
-            self.enlist();
-            sched::block();
-        };
-        if let Some(d) = deadline {
-            sched::clear_alarm(d);
-        }
-        result
+        wait_many(&[self], timeout_ms, interruptible, ready)
     }
     pub fn wake_all(&self) {
         // Drain in place: keeps the buffer, so waking never allocates.
@@ -128,6 +115,38 @@ impl WaitQueue {
             sched::wake(pid);
         }
     }
+}
+
+/// Like `WaitQueue::wait_limited`, for a condition that depends on several queues.
+pub fn wait_many<R>(
+    queues: &[&WaitQueue], timeout_ms: u64, interruptible: bool, mut ready: impl FnMut() -> Option<R>,
+) -> Result<R, Errno> {
+    let deadline = (timeout_ms != FOREVER).then(|| sched::deadline(timeout_ms));
+    let mut slept = false;
+    let result = loop {
+        let _irq = IrqGuard::new();
+        if let Some(r) = ready() {
+            break Ok(r);
+        }
+        if interruptible && sched::current_killed() {
+            break Err(Errno::Interrupted);
+        }
+        if timeout_ms == 0 || deadline.is_some_and(|d| !sched::set_alarm(d)) {
+            break Err(Errno::TimedOut);
+        }
+        queues.iter().for_each(|q| q.enlist());
+        slept = true;
+        sched::block();
+    };
+    if slept {
+        if let Some(d) = deadline {
+            sched::clear_alarm(d);
+        }
+        // The queues that did not wake us still list us.
+        let me = sched::current_pid();
+        queues.iter().for_each(|q| q.0.lock().retain(|&p| p != me));
+    }
+    result
 }
 
 /// A lock whose waiters sleep. For long operations such as disk access; not

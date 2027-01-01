@@ -13,7 +13,8 @@ rm <path>         remove a file or an empty directory
 mkdir <dir>
 kill <pid>        end a process; drivers are restarted
 <program> [args]  run a program from /bin; end with & to not wait for it
-exit              stop the system";
+clear             empty the screen
+exit              leave the shell";
 
 fn main(_: &str) -> i64 {
     println!("Cerne shell. Type 'help' for commands.");
@@ -32,6 +33,10 @@ fn main(_: &str) -> i64 {
         let result = match command {
             "" => Ok(()),
             "exit" => return 0,
+            "clear" => {
+                print!("\x0c");
+                Ok(())
+            }
             "help" => {
                 println!("{HELP}");
                 Ok(())
@@ -55,17 +60,23 @@ fn read_line(buf: &mut [u8]) -> Result<&str> {
     let mut len = 0;
     loop {
         let mut key = [0];
-        read(0, &mut key)?;
+        if read(0, &mut key)? == 0 {
+            return Err(Errno::PeerGone); // the terminal was closed
+        }
         match key[0] {
             b'\r' | b'\n' => {
                 println!();
                 return core::str::from_utf8(&buf[..len]).map_err(|_| Errno::Invalid);
             }
             8 | 127 if len > 0 => {
+                // A character can take several bytes.
+                while len > 1 && buf[len - 1] & 0xC0 == 0x80 {
+                    len -= 1;
+                }
                 len -= 1;
                 print!("\x08 \x08");
             }
-            c @ 32..=126 if len < buf.len() => {
+            c @ (32..=126 | 128..) if len < buf.len() => {
                 buf[len] = c;
                 len += 1;
                 write_all(1, &key)?;

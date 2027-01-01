@@ -4,7 +4,7 @@ pub mod devfs;
 pub mod ramfs;
 pub mod sysfs;
 
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, WaitQueue};
 use abi::{Errno, NAME_MAX};
 use alloc::{string::String, sync::Arc, vec::Vec};
 
@@ -32,6 +32,21 @@ pub trait Node: Send + Sync {
     }
     fn write_at(&self, _at: u64, _data: &[u8]) -> Result<usize, Errno> {
         Err(self.refusal())
+    }
+    /// A pipe or device: has no positions, and reading returns what there is.
+    fn is_stream(&self) -> bool {
+        false
+    }
+    /// For polling: where to wait until `is_ready` may have changed.
+    fn queue(&self) -> Option<&WaitQueue> {
+        None
+    }
+    fn is_ready(&self) -> bool {
+        true
+    }
+    /// Write everything without waiting, or nothing.
+    fn try_write(&self, _data: &[u8]) -> Result<(), Errno> {
+        Err(Errno::Denied)
     }
     fn truncate(&self) -> Result<(), Errno> {
         Err(self.refusal())

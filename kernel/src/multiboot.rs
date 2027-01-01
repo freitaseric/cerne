@@ -1,6 +1,8 @@
 //! What the boot loader tells us. Copied out before any memory is allocated,
 //! because the loader's structures lie in memory we are about to hand out.
+use crate::display::Framebuffer;
 use crate::mm::{phys_to_ptr, MAX_PHYS};
+use abi::DisplayInfo;
 
 const MAX_MODULES: usize = 16;
 const MAX_REGIONS: usize = 32;
@@ -38,6 +40,7 @@ pub struct BootInfo {
     /// Usable RAM as (start, end)
     pub ram: [(u64, u64); MAX_REGIONS],
     pub ram_count: usize,
+    pub screen: Option<Framebuffer>,
 }
 
 pub unsafe fn parse(info: u64) -> BootInfo {
@@ -48,6 +51,7 @@ pub unsafe fn parse(info: u64) -> BootInfo {
         module_count: 0,
         ram: [(0, 0); MAX_REGIONS],
         ram_count: 0,
+        screen: None,
     };
     let flags = word(0);
     if flags & (1 << 2) != 0 {
@@ -62,6 +66,18 @@ pub unsafe fn parse(info: u64) -> BootInfo {
                 p => Text::read(p as u64),
             };
             *m = (*e as u64, *e.add(1) as u64, name);
+        }
+    }
+    if flags & (1 << 12) != 0 {
+        let byte = |at: u64| *phys_to_ptr::<u8>(info + at);
+        // Red, green and blue have to be at bits 16, 8 and 0. The specification
+        // puts this description at offset 110, but GRUB at 112.
+        let usual = |at: u64| (byte(at), byte(at + 2), byte(at + 4)) == (16, 8, 0);
+        let direct_color = byte(109) == 1 && byte(108) == 32;
+        if direct_color && (usual(110) || usual(112)) {
+            let pitch = word(96) as u32;
+            let size = DisplayInfo { width: word(100) as u32, height: word(104) as u32, stride: pitch / 4, _pad: 0 };
+            b.screen = Some(Framebuffer { phys: word(88) | word(92) << 32, info: size });
         }
     }
     assert!(flags & (1 << 6) != 0, "the boot loader gave no memory map");

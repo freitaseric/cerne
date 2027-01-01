@@ -7,10 +7,15 @@ name = "abi"
 version = "0.1.0"
 
 [[package]]
+name = "font"
+version = "0.1.0"
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "font",
 ]
 
 [[package]]
@@ -18,4 +23,5 @@ name = "user"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "font",
 ]

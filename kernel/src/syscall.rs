@@ -3,9 +3,13 @@
 use crate::arch::{self, TrapFrame};
 use crate::file::{Handle, OpenFile};
 use crate::ipc::{self, Endpoint, Msg, ServerEnd};
+use crate::mm::{shared::SharedMemory, PAGE};
 use crate::sched::{self, Task};
-use crate::{fs, process};
-use abi::{DirEntry, Errno, Message, Sys, MAX_MESSAGE, NAME_MAX, PATH_MAX};
+use crate::sync::{self, WaitQueue};
+use crate::{display, fs, pipe, process};
+use abi::{
+    DirEntry, Errno, Message, PollItem, Sys, MAX_MESSAGE, MAX_POLL, NAME_MAX, NO_HANDLE, O_READ, O_WRITE, PATH_MAX,
+};
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
 const CHUNK: usize = 4096;
@@ -30,14 +34,15 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Exit => unreachable!(),
         Sys::Write => {
             let file = me.file(a)?;
-            transfer(c, |at, buf| {
+            transfer(c, false, |at, buf| {
                 me.with_memory(|m| m.copy_in(offset(b, at)?, buf))?;
                 file.write(buf)
             })
         }
         Sys::Read => {
             let file = me.file(a)?;
-            transfer(c, |at, buf| {
+            // More of a stream might take forever to arrive.
+            transfer(c, file.node.is_stream(), |at, buf| {
                 let n = file.read(buf)?;
                 me.with_memory(|m| m.copy_out(offset(b, at)?, &buf[..n]))?;
                 Ok(n)
@@ -53,10 +58,10 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
             let files = me.files.lock().iter().take(3).map(inherit).collect();
             process::spawn(&path, &args, files)
         }
-        Sys::Wait => {
+        Sys::Wait | Sys::TryWait => {
             // Check the pointer first: a collected exit code cannot be put back.
             me.with_memory(|m| m.copy_out(b, &[0; 8]))?;
-            let (pid, code) = sched::wait((a != 0).then_some(a))?;
+            let (pid, code) = sched::collect((a != 0).then_some(a), matches!(call, Sys::Wait))?;
             me.with_memory(|m| m.copy_out(b, &code.to_le_bytes()))?;
             Ok(pid)
         }
@@ -88,6 +93,39 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Kill => sched::kill(a).map(|_| 0),
         Sys::Listen => me.add_handle(Handle::Server(Arc::new(ipc::listen(path(me, a, b)?)?))),
         Sys::Connect => me.add_handle(Handle::Client(ipc::connect(&path(me, a, b)?)?)),
+        Sys::Pipe => {
+            me.with_memory(|m| m.copy_out(a, &[0; 16]))?;
+            let (reader, writer) = pipe::new();
+            let reader = me.add_handle(Handle::File(OpenFile::from_node(Arc::new(reader), O_READ)))?;
+            let writer = me
+                .add_handle(Handle::File(OpenFile::from_node(Arc::new(writer), O_WRITE)))
+                .inspect_err(|_| {
+                    let _ = me.close(reader);
+                })?;
+            me.with_memory(|m| m.copy_out(a, &reader.to_le_bytes()).and(m.copy_out(a + 8, &writer.to_le_bytes())))?;
+            Ok(0)
+        }
+        Sys::TryWrite => me.file(a)?.try_write(&bytes(me, b, c, CHUNK)?).map(|_| 0),
+        Sys::Poll => poll(me, a, b, c),
+        Sys::CreateMemory => me.add_handle(Handle::Memory(SharedMemory::new(a)?)),
+        Sys::MapMemory => {
+            let Handle::Memory(memory) = me.handle(a)? else { return Err(Errno::BadFd) };
+            if b > memory.pages() as u64 * PAGE {
+                return Err(Errno::Invalid);
+            }
+            me.with_memory(|m| m.map_shared(memory))
+        }
+        Sys::UnmapMemory => me.with_memory(|m| m.unmap_shared(a)).map(|_| 0),
+        Sys::Display => {
+            me.with_memory(|m| m.copy_out(a, &[0; 16]))?;
+            let memory = SharedMemory::display()?;
+            let SharedMemory::Display(display::Framebuffer { info, .. }) = &*memory else { unreachable!() };
+            let fields = [info.width, info.height, info.stride, 0];
+            let raw: Vec<u8> = fields.into_iter().flat_map(u32::to_le_bytes).collect();
+            me.with_memory(|m| m.copy_out(a, &raw))?;
+            me.add_handle(Handle::Memory(memory))
+        }
+        Sys::Duplicate => me.set_handle(b, me.handle(a)?).map(|_| 0),
         Sys::Call => {
             let Handle::Client(endpoint) = me.handle(a)? else { return Err(Errno::BadFd) };
             exchange(me, &endpoint, b, c).map(|_| 0)
@@ -125,7 +163,14 @@ fn message(me: &Task, ptr: u64) -> Result<Message, Errno> {
 }
 fn load(me: &Task, head: &Message) -> Result<Msg, Errno> {
     let data = bytes(me, head.data, head.len, MAX_MESSAGE)?;
-    Ok(Msg { op: head.op, attempt: head.attempt, args: head.args, data })
+    let mut handles = Vec::new();
+    for fd in head.handles.into_iter().filter(|&h| h != NO_HANDLE) {
+        match me.handle(fd)? {
+            h @ (Handle::File(_) | Handle::Memory(_)) => handles.push(h),
+            _ => return Err(Errno::Denied),
+        }
+    }
+    Ok(Msg { op: head.op, attempt: head.attempt, args: head.args, data, handles, sender: 0 })
 }
 fn store(me: &Task, ptr: u64, mut head: Message, msg: &Msg) -> Result<(), Errno> {
     if msg.data.len() as u64 > head.capacity {
@@ -133,6 +178,11 @@ fn store(me: &Task, ptr: u64, mut head: Message, msg: &Msg) -> Result<(), Errno>
     }
     me.with_memory(|m| m.copy_out(head.data, &msg.data))?;
     (head.op, head.attempt, head.args, head.len) = (msg.op, msg.attempt, msg.args, msg.data.len() as u64);
+    head.sender = msg.sender;
+    head.handles = [NO_HANDLE; 2];
+    for (slot, h) in head.handles.iter_mut().zip(&msg.handles).take(head.accept.min(2) as usize) {
+        *slot = me.add_handle(h.clone())?;
+    }
     // Message has no implicit padding, so no kernel memory leaks out.
     let raw = unsafe { core::slice::from_raw_parts(&raw const head as *const u8, size_of::<Message>()) };
     me.with_memory(|m| m.copy_out(ptr, raw))
@@ -143,13 +193,32 @@ fn exchange(me: &Task, endpoint: &Endpoint, ptr: u64, timeout: u64) -> Result<()
     store(me, ptr, head, &answer)
 }
 
+fn poll(me: &Task, ptr: u64, count: u64, timeout: u64) -> Result<u64, Errno> {
+    let raw = bytes(me, ptr, count.saturating_mul(size_of::<PollItem>() as u64), MAX_POLL * size_of::<PollItem>())?;
+    let fds = raw.chunks(size_of::<PollItem>()).map(|c| u64::from_le_bytes(c[..8].try_into().unwrap()));
+    let handles = fds.map(|fd| me.handle(fd)).collect::<Result<Vec<_>, _>>()?;
+    let queues: Vec<&WaitQueue> = handles.iter().filter_map(Handle::queue).collect();
+    let ready = sync::wait_many(&queues, timeout, true, || handles.iter().any(Handle::is_ready).then_some(()));
+    match ready {
+        Ok(()) | Err(Errno::TimedOut) => {}
+        Err(e) => return Err(e),
+    }
+    let mut n = 0;
+    for (i, h) in handles.iter().enumerate() {
+        let ready = h.is_ready() as u64;
+        n += ready;
+        me.with_memory(|m| m.copy_out(ptr + (i * size_of::<PollItem>()) as u64 + 8, &ready.to_le_bytes()))?;
+    }
+    Ok(n)
+}
+
 fn offset(ptr: u64, at: usize) -> Result<u64, Errno> {
     ptr.checked_add(at as u64).ok_or(Errno::Fault)
 }
 
 /// Move `len` bytes in chunks. Stops early on a short transfer; an error after
 /// some progress reports the progress.
-fn transfer(len: u64, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>) -> Result<u64, Errno> {
+fn transfer(len: u64, once: bool, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>) -> Result<u64, Errno> {
     let len = len.min(i64::MAX as u64) as usize;
     let mut buf = vec![0; len.min(CHUNK)];
     let mut done = 0;
@@ -158,7 +227,7 @@ fn transfer(len: u64, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Er
         match step(done, &mut buf[..want]) {
             Ok(n) => {
                 done += n;
-                if n < want {
+                if n < want || once {
                     break;
                 }
             }

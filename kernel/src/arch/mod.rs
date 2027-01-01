@@ -16,6 +16,14 @@ pub unsafe fn inb(port: u16) -> u8 {
     asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack, preserves_flags));
     v
 }
+pub unsafe fn outw(port: u16, v: u16) {
+    asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack, preserves_flags));
+}
+pub unsafe fn inw(port: u16) -> u16 {
+    let v: u16;
+    asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack, preserves_flags));
+    v
+}
 pub unsafe fn outl(port: u16, v: u32) {
     asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags));
 }
@@ -61,6 +69,18 @@ pub fn fault_address() -> u64 {
 }
 pub fn cycles() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Make page-table attribute 4 mean "write-combining", which makes drawing to
+/// the screen fast. By default it repeats attribute 0.
+pub fn enable_write_combining() {
+    const PAT: u32 = 0x277;
+    unsafe {
+        let (low, mut high): (u32, u32);
+        asm!("rdmsr", in("ecx") PAT, out("eax") low, out("edx") high, options(nostack));
+        high = high & !0xFF | 1;
+        asm!("wrmsr", in("ecx") PAT, in("eax") low, in("edx") high, options(nostack));
+    }
 }
 
 /// Stop the kernel from executing (SMEP) or touching (SMAP) user pages by

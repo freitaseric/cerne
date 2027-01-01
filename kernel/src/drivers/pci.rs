@@ -28,13 +28,19 @@ pub fn scan(mut found: impl FnMut(DeviceInfo)) {
                         functions = 8;
                     }
                     let class = read(bus, slot, f, 0x08);
-                    let mut bars = [0; 6];
+                    let (mut bars, mut memory) = ([0; 6], [0; 6]);
                     if header & 0x7F == 0 {
-                        for (i, bar) in bars.iter_mut().enumerate() {
-                            let v = read(bus, slot, f, 0x10 + 4 * i as u32);
+                        let mut i = 0;
+                        while i < 6 {
+                            let bar = |i: usize| read(bus, slot, f, 0x10 + 4 * i as u32);
+                            let v = bar(i);
+                            let wide = v & 7 == 4; // 64 bits, in two registers
                             if v & 1 != 0 {
-                                *bar = (v & 0xFFFC) as u16;
+                                bars[i] = (v & 0xFFFC) as u16;
+                            } else if !wide || i == 5 || bar(i + 1) == 0 {
+                                memory[i] = (v & !15) as u64;
                             }
+                            i += if wide { 2 } else { 1 };
                         }
                     }
                     found(DeviceInfo {
@@ -47,6 +53,7 @@ pub fn scan(mut found: impl FnMut(DeviceInfo)) {
                         },
                         location: format!("pci {bus:02x}:{slot:02x}.{f}"),
                         bars,
+                        memory,
                         irq: read(bus, slot, f, 0x3C) as u8,
                     });
                 }

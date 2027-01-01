@@ -1,7 +1,7 @@
 # Multiboot 1 entry: 32-bit protected mode, paging off. Build temporary page
 # tables, switch to long mode, jump to the higher half.
 .set KBASE, 0xFFFFFFFF80000000
-.set MB_FLAGS, 0x00010003          # page-aligned modules, memory map, load addresses
+.set MB_FLAGS, 0x00010007          # page-aligned modules, memory map, video mode, load addresses
 
 .section .multiboot, "a"
 .balign 4
@@ -14,6 +14,7 @@ mb_header:
     .long __load_end_phys
     .long __bss_end_phys
     .long _start
+    .long 0, 1024, 768, 32         # preferred screen: linear, width, height, depth
 
 .section .boot.text, "ax"
 .code32
