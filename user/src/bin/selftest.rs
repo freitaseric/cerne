@@ -2,8 +2,11 @@
 //! With an argument, it plays one of the badly behaved children instead.
 #![no_std]
 #![no_main]
+extern crate alloc;
+use alloc::{format, vec::Vec};
 use core::arch::asm;
 use core::hint::black_box;
+use user::ui::Event;
 use user::*;
 
 entry!(main);
@@ -133,6 +136,7 @@ fn child(args: &str) -> i64 {
                 return 0; // without closing it
             }
             "rude-window" => return rude_window(),
+            "window" => return obedient_window(&args["window ".len()..]),
             "sse" => return sse(n),
             "orphan-maker" => {
                 spawn(ME, "exit 0").unwrap();
@@ -549,6 +553,7 @@ fn rude_window() -> i64 {
         ([10, 10, 0], [NO_HANDLE, writer]),
         ([10, 10, 0], [writer, small]),
         ([10, 10, 0], [small, file]),
+        ([10, 10, u64::MAX], [small, writer]), // unknown options
     ] {
         let mut m = user::message(gui::OPEN, args, &mut data, 5);
         m.handles = handles;
@@ -557,7 +562,7 @@ fn rude_window() -> i64 {
     }
     // Other programs' windows are off limits.
     for id in 0..20 {
-        for op in [gui::PRESENT, gui::TITLE, gui::CLOSE, 99] {
+        for op in (1..=gui::NEXT_HOVER).filter(|&op| op != gui::NOTIFY).chain([99]) {
             let mut m = user::message(op, [id, 0, 0], &mut data, 5);
             call(fd, &mut m, 2000).unwrap();
             assert_ne!(m.op, 0, "window {id} obeyed a stranger");
@@ -566,6 +571,17 @@ fn rude_window() -> i64 {
     let mut m = user::message(gui::TITLE, [1, 0, 0], &mut data, MAX_MESSAGE);
     call(fd, &mut m, 2000).unwrap();
     assert_eq!(m.op, Errno::TooBig as u32);
+    // Its own window has the keyboard, but this is not text.
+    let mut m = user::message(gui::OPEN, [10, 10, 0], &mut data, 5);
+    m.handles = [small, writer];
+    call(fd, &mut m, 2000).unwrap();
+    assert_eq!(m.op, 0);
+    let id = m.args[0];
+    for (op, answer) in [(gui::COPY, Errno::Invalid as u32), (gui::CLOSE, 0), (gui::PASTE, Errno::NotFound as u32)] {
+        let mut m = user::message(op, [id, 0, 0], &mut [0xFF; MAX_MESSAGE], MAX_MESSAGE);
+        call(fd, &mut m, 2000).unwrap();
+        assert_eq!(m.op, answer);
+    }
     [events, writer, small, file, fd].iter().for_each(|&fd| close(fd).unwrap());
 
     // Windows come and go without a trace.
@@ -581,6 +597,52 @@ fn rude_window() -> i64 {
     assert!(after + 136 >= before, "free memory fell from {before} to {after} KiB");
     write_file("/disk/rude.txt", b"the desktop stood firm\n").unwrap();
     0
+}
+
+/// Run by tests/features/clipboard.py, twice at the same time. `args` is its
+/// title; it then does what keys ask for, and shows the outcome in the title.
+fn obedient_window(args: &str) -> i64 {
+    let w = ui::Window::open_with(args, 300, 200, gui::HOVER).unwrap();
+    w.present();
+    loop {
+        match w.event(FOREVER) {
+            Some(Event::Close) => return 0,
+            // Without the keyboard, the clipboard is off limits.
+            Some(Event::Focus(false)) => {
+                assert_eq!(w.copy("stolen"), Err(Errno::Denied));
+                assert_eq!(w.paste(), Err(Errno::Denied));
+                w.set_title(&format!("{args} was refused"));
+            }
+            Some(Event::Key { ch: Some('c'), .. }) => {
+                w.copy(&format!("from {args}: ação")).unwrap();
+                w.set_title(&format!("{args} copied"));
+            }
+            Some(Event::Key { ch: Some('v'), .. }) => w.set_title(&format!("{args} got {:?}", w.paste().unwrap())),
+            // As much as fits, and more
+            Some(Event::Key { ch: Some('l'), .. }) => {
+                let long = "x".repeat(MAX_MESSAGE);
+                w.copy(&long).unwrap();
+                assert_eq!(w.copy(&format!("{long}x")), Err(Errno::TooBig));
+                assert!(w.paste().unwrap() == long);
+                w.set_title(&format!("{args} copied a lot"));
+            }
+            // Do not look at events for a while, then count those of motion.
+            Some(Event::Key { ch: Some('z'), .. }) => {
+                w.set_title(&format!("{args} sleeps"));
+                sleep_ms(3000);
+                let mut seen = Vec::new();
+                while let Some(e) = w.event(100) {
+                    if let Event::Hover { x, y } = e {
+                        seen.push((x, y));
+                    }
+                }
+                w.set_title(&format!("{args} saw {} {:?}", seen.len(), seen.last()));
+            }
+            Some(Event::Hover { x, y }) => w.set_title(&format!("{args} hover {x} {y}")),
+            Some(Event::RightDown { x, y }) => w.set_title(&format!("{args} right {x} {y}")),
+            _ => {}
+        }
+    }
 }
 
 fn killing() {

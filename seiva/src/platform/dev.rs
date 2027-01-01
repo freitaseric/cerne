@@ -40,7 +40,7 @@ fn encode(event: Event) -> [u8; 9] {
             b[3..7].copy_from_slice(&ch.map_or(u32::MAX, u32::from).to_le_bytes());
             b[7..9].copy_from_slice(&mods.to_le_bytes());
         }
-        Event::Close | Event::Focus(_) => {}
+        _ => {}
     }
     b
 }
