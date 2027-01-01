@@ -6,6 +6,8 @@
 //! `PeerGone`. Callers can also set a time limit, so nobody has to trust a
 //! server to answer.
 use crate::arch::interrupts;
+use crate::file::Handle;
+use crate::sched;
 use crate::sync::{SpinLock, WaitQueue};
 use abi::{Errno, FOREVER, MAX_MESSAGE};
 use alloc::{collections::BTreeMap, string::String, sync::{Arc, Weak}, vec::Vec};
@@ -18,6 +20,10 @@ pub struct Msg {
     pub attempt: u32,
     pub args: [u64; 3],
     pub data: Vec<u8>,
+    /// Files and shared memory only. Letting endpoints travel could create
+    /// cycles that are never freed.
+    pub handles: Vec<Handle>,
+    pub sender: sched::Pid,
 }
 
 enum Call {
@@ -39,8 +45,8 @@ pub struct Endpoint {
     name: Option<String>,
     irqs: Vec<u8>,
     state: SpinLock<State>,
-    server: WaitQueue,
-    clients: WaitQueue,
+    pub server: WaitQueue,
+    pub clients: WaitQueue,
 }
 
 static NAMES: SpinLock<BTreeMap<String, Weak<Endpoint>>> = SpinLock::new(BTreeMap::new());
@@ -89,10 +95,11 @@ impl Endpoint {
     /// Send a request and wait for the answer. With `interruptible`, killing
     /// the calling process ends the wait; kernel code in the middle of an
     /// operation passes false and a time limit instead.
-    pub fn call(&self, msg: Msg, timeout_ms: u64, interruptible: bool) -> Result<Msg, Errno> {
+    pub fn call(&self, mut msg: Msg, timeout_ms: u64, interruptible: bool) -> Result<Msg, Errno> {
         if msg.data.len() > MAX_MESSAGE {
             return Err(Errno::TooBig);
         }
+        msg.sender = sched::current_pid();
         let token = {
             let mut s = self.state.lock();
             if !s.open {
@@ -121,6 +128,12 @@ impl Endpoint {
         answer?
     }
 
+    pub fn is_open(&self) -> bool {
+        self.state.lock().open
+    }
+    pub fn has_request(&self) -> bool {
+        self.state.lock().calls.values().any(|c| matches!(c, Call::Waiting(_)))
+    }
     /// Take the oldest request, if its data fits into `capacity` bytes.
     pub fn receive(&self, timeout_ms: u64, capacity: usize) -> Result<(u64, Msg), Errno> {
         self.server.wait_limited(timeout_ms, true, || {

@@ -20,8 +20,8 @@ pub const REAPER: Pid = 1;
 
 /// What one process may hold at a time.
 pub mod limits {
-    pub const PAGES: usize = 4096; // 16 MiB
-    pub const FILES: usize = 16;
+    pub const PAGES: usize = 8192; // 32 MiB
+    pub const FILES: usize = 64;
     pub const CHILDREN: usize = 32;
     pub const TASKS: usize = 256; // system-wide
 }
@@ -393,6 +393,10 @@ pub fn exit(code: i64) -> ! {
 
 /// Wait for a child (any, if `pid` is None) to finish and collect its exit code.
 pub fn wait(pid: Option<Pid>) -> Result<(Pid, i64), Errno> {
+    collect(pid, true)
+}
+/// Like `wait`, but without `patient` fail with `TimedOut` instead of waiting.
+pub fn collect(pid: Option<Pid>, patient: bool) -> Result<(Pid, i64), Errno> {
     loop {
         let _irq = IrqGuard::new();
         let finished = {
@@ -422,7 +426,8 @@ pub fn wait(pid: Option<Pid>) -> Result<(Pid, i64), Errno> {
                 drop(entry); // frees the kernel stack, outside the scheduler lock
                 return Ok((pid, code));
             }
-            None => block(),
+            None if patient => block(),
+            None => return Err(Errno::TimedOut),
         }
     }
 }

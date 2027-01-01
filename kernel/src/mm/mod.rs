@@ -3,6 +3,7 @@ pub mod frame;
 pub mod heap;
 pub mod kstack;
 pub mod paging;
+pub mod shared;
 pub mod user;
 
 pub const PAGE: u64 = 4096;

@@ -25,5 +25,46 @@ name = "ide"
 test = false
 bench = false
 
+[[bin]]
+name = "init"
+test = false
+bench = false
+
+[[bin]]
+name = "ps2"
+test = false
+bench = false
+
+[[bin]]
+name = "desktop"
+test = false
+bench = false
+
+[[bin]]
+name = "terminal"
+test = false
+bench = false
+
+[[bin]]
+name = "editor"
+test = false
+bench = false
+
+[[bin]]
+name = "files"
+test = false
+bench = false
+
+[[bin]]
+name = "calculator"
+test = false
+bench = false
+
+[[bin]]
+name = "monitor"
+test = false
+bench = false
+
 [dependencies]
 abi = { path = "../abi" }
+font = { path = "../font" }

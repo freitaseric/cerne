@@ -15,7 +15,7 @@ fn main(args: &str) -> i64 {
     if !args.is_empty() {
         return child(args);
     }
-    let tests: [(&str, fn()); 14] = [
+    let tests: [(&str, fn()); 16] = [
         ("bad pointers are refused", bad_pointers),
         ("bad programs are refused", bad_programs),
         ("misbehaving programs die alone", isolation),
@@ -25,6 +25,8 @@ fn main(args: &str) -> i64 {
         ("quotas hold", quotas),
         ("programs exchange messages", messages),
         ("programs can be killed", killing),
+        ("pipes and polling", pipes),
+        ("memory can be shared", sharing),
         ("files in memory", || files("/tmp")),
         ("files on disk", || files("/disk")),
         ("disk writes survive driver failures", driver_failures),
@@ -94,6 +96,43 @@ fn child(args: &str) -> i64 {
                 }
                 return 0;
             }
+            "pipe-end" => {
+                write_all(1, &[b'x'; 20_000]).unwrap(); // more than a pipe holds
+                return 0;
+            }
+            "painter" => {
+                let fd = listen("painter").unwrap();
+                let mut buf = [0; 8];
+                let mut m = user::message(0, [0; 3], &mut buf, 0);
+                m.accept = 1;
+                let token = receive(fd, &mut m, FOREVER).unwrap();
+                let p = map_memory(m.handles[0], n * 4096).unwrap();
+                for i in 0..n as usize {
+                    assert_eq!(p.add(i * 4096).read_volatile(), 7);
+                    p.add(i * 4096).write_volatile(i as u8);
+                }
+                m.op = 0;
+                m.args = [m.sender, 0, 0];
+                m.handles = [NO_HANDLE; 2];
+                reply(fd, token, &m).unwrap();
+                return 0;
+            }
+            // End while owning a bit of everything
+            "leaver" => {
+                let memory = create_memory(1 << 20).unwrap();
+                map_memory(memory, 1).unwrap();
+                map_memory(memory, 1).unwrap();
+                pipe().unwrap();
+                listen("leaver").unwrap();
+                connect("leaver").unwrap();
+                return 0;
+            }
+            "brief-window" => {
+                let w = user::ui::Window::open("Brief", 300, 200).unwrap();
+                w.present();
+                return 0; // without closing it
+            }
+            "rude-window" => return rude_window(),
             "sse" => return sse(n),
             "orphan-maker" => {
                 spawn(ME, "exit 0").unwrap();
@@ -259,7 +298,7 @@ fn registers() {
 
 fn quotas() {
     // Files: 0, 1, 2 are taken.
-    let mut fds = [0; 13];
+    let mut fds = [0; 61];
     for fd in &mut fds {
         *fd = open("/dev/null", O_READ).unwrap();
     }
@@ -366,6 +405,153 @@ fn messages() {
     assert_eq!(syscall(Sys::Call, [client, KERNEL_ADDRESS, 50, 0]), Err(Errno::Fault));
     close(server).unwrap();
     close(client).unwrap();
+}
+
+fn pipes() {
+    let (reader, writer) = pipe().unwrap();
+    let mut item = [PollItem { fd: reader, ready: 9 }];
+    assert_eq!(poll(&mut item, 0), Ok(0));
+    assert_eq!(item[0].ready, 0);
+    write_all(writer, b"hello").unwrap();
+    assert_eq!(poll(&mut item, FOREVER), Ok(1));
+    let mut buf = [0; 64];
+    assert_eq!(read(reader, &mut buf), Ok(5));
+    assert_eq!(write(reader, b"x"), Err(Errno::Denied));
+    // Fill it up: nothing is written in part.
+    let mut chunks = 0;
+    while try_write(writer, &[1; 1000]).is_ok() {
+        chunks += 1;
+    }
+    assert_eq!((chunks, try_write(writer, &[1; 1000])), (8, Err(Errno::Full)));
+    close(reader).unwrap();
+    assert_eq!(write(writer, b"x"), Err(Errno::PeerGone));
+    assert_eq!(poll(&mut [PollItem { fd: writer, ready: 0 }], 0), Ok(1));
+    close(writer).unwrap();
+
+    // A child's output, more than the pipe can hold, until the end of file
+    let (reader, writer) = pipe().unwrap();
+    duplicate(1, 9).unwrap();
+    duplicate(writer, 1).unwrap();
+    let child = spawn(ME, "pipe-end");
+    duplicate(9, 1).unwrap();
+    close(9).unwrap();
+    close(writer).unwrap();
+    let mut total = 0;
+    loop {
+        let start = uptime_ms();
+        poll(&mut [PollItem { fd: reader, ready: 0 }, PollItem { fd: 0, ready: 0 }], 2000).unwrap();
+        assert!(uptime_ms() - start < 1000, "poll missed the data");
+        match read(reader, &mut buf).unwrap() {
+            0 => break,
+            n => total += n,
+        }
+    }
+    assert_eq!(total, 20_000);
+    close(reader).unwrap();
+    wait(child.unwrap()).unwrap();
+    let start = uptime_ms();
+    assert_eq!(poll(&mut [], 50), Ok(0));
+    assert!((50..150).contains(&(uptime_ms() - start)));
+    assert_eq!(poll(&mut [PollItem { fd: 50, ready: 0 }], 0), Err(Errno::BadFd));
+    assert_eq!(syscall(Sys::Poll, [KERNEL_ADDRESS, 1, 0, 0]), Err(Errno::Fault));
+}
+
+fn sharing() {
+    const PAGES: usize = 300;
+    let memory = create_memory(PAGES as u64 * 4096).unwrap();
+    assert_eq!(map_memory(memory, PAGES as u64 * 4096 + 1), Err(Errno::Invalid));
+    let p = map_memory(memory, PAGES as u64 * 4096).unwrap();
+    for i in 0..PAGES {
+        unsafe {
+            assert_eq!(p.add(i * 4096).read_volatile(), 0, "shared memory is not zeroed");
+            p.add(i * 4096).write_volatile(7);
+        }
+    }
+    let child = with_number("painter", PAGES as u64, |a| spawn(ME, a)).unwrap();
+    let fd = connect_soon("painter");
+    let mut buf = [0; 8];
+    let mut m = user::message(1, [0; 3], &mut buf, 0);
+    m.handles = [memory, NO_HANDLE];
+    call(fd, &mut m, FOREVER).unwrap();
+    assert_eq!(m.args[0], pid(), "wrong sender");
+    close(memory).unwrap(); // the mapping stays
+    wait(child).unwrap();
+    assert!((0..PAGES).all(|i| unsafe { p.add(i * 4096).read_volatile() } == i as u8));
+    // Servers and clients must not travel.
+    m.handles = [fd, NO_HANDLE];
+    assert_eq!(call(fd, &mut m, 0), Err(Errno::Denied));
+    close(fd).unwrap();
+
+    unsafe {
+        assert_eq!(unmap_memory(p.add(4096)), Err(Errno::Invalid));
+        unmap_memory(p).unwrap();
+        assert_eq!(unmap_memory(p), Err(Errno::Invalid));
+    }
+    assert_eq!(syscall(Sys::Open, [p as u64, 8, O_READ, 0]), Err(Errno::Fault)); // really gone
+    assert_eq!(create_memory(MAX_SHARED + 1), Err(Errno::TooBig));
+    assert_eq!(create_memory(0), Err(Errno::Invalid));
+    // Mapping counts toward the quota.
+    let memory = create_memory(4 << 20).unwrap();
+    let mut maps = [core::ptr::null_mut(); 10];
+    let mut n = 0;
+    while let Ok(p) = map_memory(memory, 0) {
+        maps[n] = p;
+        n += 1;
+    }
+    assert_eq!((n, map_memory(memory, 0).err()), (7, Some(Errno::Quota)));
+    maps[..n].iter().for_each(|&p| unsafe { unmap_memory(p).unwrap() });
+    close(memory).unwrap();
+}
+
+/// Run by tests/desktop.py: treats the desktop badly, then reports success in a
+/// file. If the desktop falls for anything, that file never appears.
+fn rude_window() -> i64 {
+    let fd = connect(gui::SERVER).unwrap();
+    let mut data = [b'?'; MAX_MESSAGE];
+    let (events, writer) = pipe().unwrap();
+    let small = create_memory(4096).unwrap();
+    let file = open("/tmp/not-a-pipe", O_WRITE | O_CREATE).unwrap();
+    let huge = gui::MAX_WIDTH + 1;
+    for (args, handles) in [
+        ([0, 10, 0], [small, writer]),
+        ([huge, 10, 0], [small, writer]),
+        ([u64::MAX, u64::MAX, 0], [small, writer]),
+        ([100, 100, 0], [small, writer]), // more pixels than memory
+        ([10, 10, 0], [small, NO_HANDLE]),
+        ([10, 10, 0], [NO_HANDLE, writer]),
+        ([10, 10, 0], [writer, small]),
+        ([10, 10, 0], [small, file]),
+    ] {
+        let mut m = user::message(gui::OPEN, args, &mut data, 5);
+        m.handles = handles;
+        call(fd, &mut m, 2000).unwrap();
+        assert_ne!(m.op, 0, "{args:?} {handles:?} was accepted");
+    }
+    // Other programs' windows are off limits.
+    for id in 0..20 {
+        for op in [gui::PRESENT, gui::TITLE, gui::CLOSE, 99] {
+            let mut m = user::message(op, [id, 0, 0], &mut data, 5);
+            call(fd, &mut m, 2000).unwrap();
+            assert_ne!(m.op, 0, "window {id} obeyed a stranger");
+        }
+    }
+    let mut m = user::message(gui::TITLE, [1, 0, 0], &mut data, MAX_MESSAGE);
+    call(fd, &mut m, 2000).unwrap();
+    assert_eq!(m.op, Errno::TooBig as u32);
+    [events, writer, small, file, fd].iter().for_each(|&fd| close(fd).unwrap());
+
+    // Windows come and go without a trace.
+    let open_one = || assert_eq!(wait(spawn(ME, "brief-window").unwrap()).unwrap().1, 0);
+    (0..3).for_each(|_| open_one());
+    sleep_ms(300);
+    let before = free_kib();
+    (0..30).for_each(|_| open_one());
+    sleep_ms(300);
+    let after = free_kib();
+    // Each window has 234 KiB. Heaps may still grow by a 64 KiB chunk or two.
+    assert!(after + 136 >= before, "free memory fell from {before} to {after} KiB");
+    write_file("/disk/rude.txt", b"the desktop stood firm\n").unwrap();
+    0
 }
 
 fn killing() {
@@ -553,7 +739,7 @@ fn free_kib() -> u64 {
 
 fn leaks() {
     let round = || {
-        for what in ["exit 0", "null", "overflow", "orphan-maker"] {
+        for what in ["exit 0", "null", "overflow", "orphan-maker", "leaver"] {
             run(what);
         }
         files("/tmp");

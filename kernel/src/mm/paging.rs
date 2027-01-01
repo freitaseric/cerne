@@ -7,6 +7,11 @@ use abi::Errno;
 pub const PRESENT: u64 = 1;
 pub const WRITE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
+/// Write-combining, see `arch::enable_write_combining`
+pub const WRITE_COMBINING: u64 = 1 << 7;
+/// Ignored by the CPU. Marks frames that belong to a `SharedMemory`, not to the
+/// address space.
+pub const SHARED: u64 = 1 << 9;
 pub const NO_EXEC: u64 = 1 << 63;
 const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -73,6 +78,13 @@ pub fn unmap_kernel(va: u64) -> Option<u64> {
     arch::flush_page(va);
     (old & PRESENT != 0).then_some(old & ADDR)
 }
+/// Remove a page from the current address space. The caller deals with the frame.
+pub fn unmap(root: u64, va: u64) {
+    if let Some(e) = entry(root, va, false) {
+        unsafe { *e = 0 };
+        arch::flush_page(va);
+    }
+}
 pub fn kernel_root() -> u64 {
     *KERNEL.lock()
 }
@@ -94,7 +106,7 @@ pub fn free_user_half(root: u64) {
             if v & PRESENT != 0 {
                 if level > 0 {
                     free_level(v & ADDR, level - 1, 512);
-                } else {
+                } else if v & SHARED == 0 {
                     frame::free(v & ADDR, 1);
                 }
             }

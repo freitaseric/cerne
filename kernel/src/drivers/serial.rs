@@ -1,6 +1,7 @@
 //! 16550 serial port: the system console.
 use super::{CharDevice, Device, DeviceId, DeviceInfo, Driver, Probe};
 use crate::arch::{inb, outb};
+use crate::display;
 use crate::sync::{SpinLock, WaitQueue};
 use abi::{Errno, FOREVER};
 use alloc::{collections::VecDeque, sync::Arc};
@@ -40,15 +41,25 @@ fn put_text(bytes: &[u8]) {
     }
 }
 
-struct Port;
-impl Write for Port {
+/// Serial port and screen
+struct Log;
+impl Write for Log {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         put_text(s.as_bytes());
+        display::log_text(s.as_bytes());
+        Ok(())
+    }
+}
+struct LastWords;
+impl Write for LastWords {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        put_text(s.as_bytes());
+        display::panic_text(s.as_bytes());
         Ok(())
     }
 }
 /// Keeps lines whole.
-static OUTPUT: SpinLock<Port> = SpinLock::new(Port);
+static OUTPUT: SpinLock<Log> = SpinLock::new(Log);
 
 pub fn log(args: fmt::Arguments) {
     let ms = crate::sched::uptime_ms();
@@ -56,7 +67,7 @@ pub fn log(args: fmt::Arguments) {
 }
 /// For panics: ignores the lock, whose holder may be what panicked.
 pub fn log_unlocked(args: fmt::Arguments) {
-    let _ = writeln!(Port, "\n{args}");
+    let _ = writeln!(LastWords, "\n{args}");
 }
 
 #[macro_export]
@@ -95,6 +106,12 @@ impl CharDevice for Console {
             input.drain(..n).zip(buf.iter_mut()).for_each(|(b, out)| *out = b);
             (n > 0).then_some(n)
         })
+    }
+    fn queue(&self) -> Option<&WaitQueue> {
+        Some(&self.readers)
+    }
+    fn is_ready(&self) -> bool {
+        !self.input.lock().is_empty()
     }
     fn write(&self, data: &[u8]) -> Result<usize, Errno> {
         // Small pieces, because the lock keeps interrupts off.

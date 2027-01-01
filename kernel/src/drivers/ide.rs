@@ -42,7 +42,7 @@ impl Driver for IdeDriver {
         } else {
             15_000 // a sleeping disk needs several seconds to spin up
         };
-        let service = service::Service::start("ide", "/bin/ide", args, ports, irqs.clone(), timeout)?;
+        let service = service::Service::start("ide", "/bin/ide", args, ports, irqs.clone(), Vec::new(), timeout)?;
         for irq in irqs {
             let service = service.clone();
             ctx.on_interrupt(irq, move || service.interrupt(irq));

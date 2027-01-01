@@ -1,6 +1,7 @@
 //! /dev: the devices that drivers have registered, as files.
 use super::{Entry, Kind, Node};
 use crate::drivers::{self, BlockDevice, CharDevice, Device, SECTOR};
+use crate::sync::WaitQueue;
 use abi::Errno;
 use alloc::{sync::Arc, vec, vec::Vec};
 
@@ -38,6 +39,15 @@ impl Node for DevDir {
 impl Node for CharNode {
     fn kind(&self) -> Kind {
         Kind::File
+    }
+    fn is_stream(&self) -> bool {
+        true
+    }
+    fn queue(&self) -> Option<&WaitQueue> {
+        self.0.queue()
+    }
+    fn is_ready(&self) -> bool {
+        self.0.is_ready()
     }
     fn read_at(&self, _at: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.0.read(buf)

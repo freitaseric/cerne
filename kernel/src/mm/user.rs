@@ -1,12 +1,16 @@
 //! The memory of one process: which ranges it may use, under a page quota.
 //! Pages are allocated on first touch.
+use super::shared::SharedMemory;
 use super::{frame, page_down, page_up, paging, phys_to_ptr, PAGE};
 use abi::Errno;
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 pub const USER_MIN: u64 = 0x1_0000;
-/// Programs and their heaps stay below this; the stack is above.
-const USER_MAX: u64 = 0x7000_0000_0000;
+/// Programs and their heaps stay below this. Shared memory follows,
+/// then the stack.
+const USER_MAX: u64 = 0x6000_0000_0000;
+const SHARED_MAX: u64 = 0x7000_0000_0000;
+const MAX_REGIONS: usize = 128;
 pub const STACK_TOP: u64 = 0x7FFF_FFFF_0000;
 const STACK_SIZE: u64 = 1 << 20;
 
@@ -15,6 +19,7 @@ struct Region {
     end: u64,
     write: bool,
     exec: bool,
+    shared: Option<Arc<SharedMemory>>,
 }
 
 pub struct UserMemory {
@@ -29,7 +34,7 @@ pub struct UserMemory {
 impl UserMemory {
     pub fn new(max_pages: usize) -> Result<Self, Errno> {
         let root = paging::new_root().ok_or(Errno::NoMemory)?;
-        let stack = Region { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, write: true, exec: false };
+        let stack = Region { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, write: true, exec: false, shared: None };
         Ok(Self { root, regions: alloc::vec![stack], heap_end: USER_MIN, pages: 0, max_pages })
     }
     pub fn root(&self) -> u64 {
@@ -48,7 +53,7 @@ impl UserMemory {
         if start < USER_MIN || overlaps || (write && exec) {
             return Err(Errno::NotExecutable);
         }
-        self.regions.push(Region { start, end, write, exec });
+        self.regions.push(Region { start, end, write, exec, shared: None });
         self.heap_end = self.heap_end.max(end);
         Ok(())
     }
@@ -64,9 +69,9 @@ impl UserMemory {
         if self.pages as u64 + (end - old) / PAGE > self.max_pages as u64 {
             return Err(Errno::Quota);
         }
-        match self.regions.iter_mut().find(|r| r.end == old && r.write) {
+        match self.regions.iter_mut().find(|r| r.end == old && r.write && r.shared.is_none()) {
             Some(r) => r.end = end,
-            None => self.regions.push(Region { start: old, end, write: true, exec: false }),
+            None => self.regions.push(Region { start: old, end, write: true, exec: false, shared: None }),
         }
         self.heap_end = end;
         Ok(old)
@@ -75,7 +80,8 @@ impl UserMemory {
     /// Back `va` with a zeroed page if the process is entitled to one.
     pub fn fault_in(&mut self, va: u64, write: bool) -> Result<u64, Errno> {
         let r = self.regions.iter().find(|r| (r.start..r.end).contains(&va)).ok_or(Errno::Fault)?;
-        if write && !r.write {
+        // Shared memory is mapped completely from the start.
+        if write && !r.write || r.shared.is_some() {
             return Err(Errno::Fault);
         }
         let mut flags = paging::USER;
@@ -95,6 +101,54 @@ impl UserMemory {
         }
         self.pages += 1;
         Ok(phys)
+    }
+
+    /// Make all of a shared memory object visible. Counts toward the page quota,
+    /// except for the screen, which is not RAM.
+    pub fn map_shared(&mut self, memory: Arc<SharedMemory>) -> Result<u64, Errno> {
+        let n = memory.pages();
+        let counted = if memory.is_display() { 0 } else { n };
+        if self.pages + counted > self.max_pages || self.regions.len() >= MAX_REGIONS {
+            return Err(Errno::Quota);
+        }
+        // The first gap that fits. Reusing addresses keeps the page tables
+        // from growing forever in a program that maps and unmaps a lot.
+        let mut taken: Vec<_> = self.regions.iter().filter(|r| r.shared.is_some()).map(|r| (r.start, r.end)).collect();
+        taken.sort_unstable();
+        let (mut start, size) = (USER_MAX, n as u64 * PAGE);
+        for (from, to) in taken {
+            if start + size + PAGE <= from {
+                break;
+            }
+            start = to + PAGE; // leave a page free, to catch overruns
+        }
+        let end = start + size;
+        if end >= SHARED_MAX {
+            return Err(Errno::NoMemory);
+        }
+        let mut flags = paging::USER | paging::WRITE | paging::NO_EXEC | paging::SHARED;
+        if memory.is_display() {
+            flags |= paging::WRITE_COMBINING;
+        }
+        self.pages += counted;
+        self.regions.push(Region { start, end, write: true, exec: false, shared: Some(memory.clone()) });
+        for i in 0..n {
+            if let Err(e) = paging::map(self.root, start + i as u64 * PAGE, memory.page(i), flags) {
+                let _ = self.unmap_shared(start);
+                return Err(e);
+            }
+        }
+        Ok(start)
+    }
+    /// Only for the current process: other CPUs' or tasks' caches do not matter.
+    pub fn unmap_shared(&mut self, start: u64) -> Result<(), Errno> {
+        let i = self.regions.iter().position(|r| r.start == start && r.shared.is_some()).ok_or(Errno::Invalid)?;
+        let r = self.regions.swap_remove(i);
+        (r.start..r.end).step_by(PAGE as usize).for_each(|va| paging::unmap(self.root, va));
+        if r.shared.is_some_and(|m| !m.is_display()) {
+            self.pages -= ((r.end - r.start) / PAGE) as usize;
+        }
+        Ok(())
     }
 
     /// Visit user memory page by page through the direct map.

@@ -1,8 +1,14 @@
 //! The user-space side of the system-call interface.
 #![no_std]
 
+extern crate alloc;
+
+mod heap;
+pub mod ui;
+
 pub use abi::*;
 use core::arch::asm;
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 pub type Result<T> = core::result::Result<T, Errno>;
@@ -95,7 +101,7 @@ pub fn connect(name: &str) -> Result<u64> {
 /// A message that sends the first `len` bytes of `buf` and receives into `buf`.
 pub fn message(op: u32, args: [u64; 3], buf: &mut [u8], len: usize) -> Message {
     assert!(len <= buf.len());
-    Message { op, attempt: 0, args, data: buf.as_mut_ptr() as u64, len: len as u64, capacity: buf.len() as u64 }
+    Message { op, attempt: 0, args, data: buf.as_mut_ptr() as u64, len: len as u64, capacity: buf.len() as u64, handles: [NO_HANDLE; 2], accept: 0, sender: 0 }
 }
 pub fn call(fd: u64, m: &mut Message, timeout_ms: u64) -> Result<()> {
     syscall(Sys::Call, [fd, m as *mut _ as u64, timeout_ms, 0]).map(drop)
@@ -108,6 +114,96 @@ pub fn reply(fd: u64, token: u64, m: &Message) -> Result<()> {
 }
 pub fn wait_interrupt(fd: u64, timeout_ms: u64) -> Result<u64> {
     syscall(Sys::WaitInterrupt, [fd, timeout_ms, 0, 0])
+}
+
+/// (reading end, writing end)
+pub fn pipe() -> Result<(u64, u64)> {
+    let mut fds = [0u64; 2];
+    syscall(Sys::Pipe, [&raw mut fds as u64, 0, 0, 0])?;
+    Ok((fds[0], fds[1]))
+}
+pub fn try_write(fd: u64, data: &[u8]) -> Result<()> {
+    syscall(Sys::TryWrite, [fd, data.as_ptr() as u64, data.len() as u64, 0]).map(drop)
+}
+/// Wait until something is ready; returns how many are.
+pub fn poll(items: &mut [PollItem], timeout_ms: u64) -> Result<u64> {
+    syscall(Sys::Poll, [items.as_mut_ptr() as u64, items.len() as u64, timeout_ms, 0])
+}
+pub fn create_memory(size: u64) -> Result<u64> {
+    syscall(Sys::CreateMemory, [size, 0, 0, 0])
+}
+pub fn map_memory(fd: u64, size: u64) -> Result<*mut u8> {
+    syscall(Sys::MapMemory, [fd, size, 0, 0]).map(|p| p as *mut u8)
+}
+/// # Safety
+/// Nothing may refer to this memory any more.
+pub unsafe fn unmap_memory(p: *mut u8) -> Result<()> {
+    syscall(Sys::UnmapMemory, [p as u64, 0, 0, 0]).map(drop)
+}
+pub fn display() -> Result<(DisplayInfo, u64)> {
+    let mut info = DisplayInfo::default();
+    let fd = syscall(Sys::Display, [&raw mut info as u64, 0, 0, 0])?;
+    Ok((info, fd))
+}
+pub fn duplicate(fd: u64, target: u64) -> Result<()> {
+    syscall(Sys::Duplicate, [fd, target, 0, 0]).map(drop)
+}
+/// Collect children that have finished, without waiting.
+pub fn reap() {
+    let mut code = 0i64;
+    while syscall(Sys::TryWait, [0, &raw mut code as u64, 0, 0]).is_ok() {}
+}
+
+/// A whole file, unless it is larger than `limit`.
+pub fn read_file(path: &str, limit: usize) -> Result<Vec<u8>> {
+    let fd = open(path, O_READ)?;
+    let mut data = Vec::new();
+    let mut buf = [0; 4096];
+    let result = loop {
+        match read(fd, &mut buf) {
+            Ok(0) => break Ok(data),
+            Ok(n) if data.len() + n > limit => break Err(Errno::TooBig),
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+            Err(e) => break Err(e),
+        }
+    };
+    close(fd)?;
+    result
+}
+/// Read a small device or system file as text.
+pub fn read_text(path: &str) -> Result<String> {
+    // One read: /dev/clock never ends.
+    let fd = open(path, O_READ)?;
+    let mut buf = alloc::vec![0; 32 << 10];
+    let n = read(fd, &mut buf);
+    close(fd)?;
+    buf.truncate(n?);
+    String::from_utf8(buf).map_err(|_| Errno::Invalid)
+}
+pub fn write_file(path: &str, data: &[u8]) -> Result<()> {
+    let fd = open(path, O_WRITE | O_CREATE | O_TRUNC)?;
+    let result = write_all(fd, data);
+    close(fd)?;
+    result
+}
+/// (name, is a directory, size), directories first
+pub fn list_dir(path: &str) -> Result<Vec<(String, bool, u64)>> {
+    let fd = open(path, O_READ)?;
+    let mut all = Vec::new();
+    let result = loop {
+        match read_dir(fd) {
+            Ok(Some(e)) => {
+                let name = String::from_utf8_lossy(&e.name[..e.name_len as usize]).into_owned();
+                all.push((name, e.is_dir != 0, e.size));
+            }
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    close(fd)?;
+    result?;
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(all)
 }
 
 /// Direct access to I/O ports. The CPU ends the process if the kernel has not

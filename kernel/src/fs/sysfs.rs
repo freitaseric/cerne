@@ -5,8 +5,8 @@ use abi::Errno;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 
 type Report = (&'static str, fn() -> String);
-const REPORTS: [Report; 3] =
-    [("devices", drivers::report), ("memory", memory), ("tasks", sched::report)];
+const REPORTS: [Report; 4] =
+    [("options", crate::options), ("devices", drivers::report), ("memory", memory), ("tasks", sched::report)];
 
 fn memory() -> String {
     let (free, total) = mm::frame::stats();

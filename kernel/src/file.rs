@@ -1,8 +1,9 @@
 //! Open files: what a process's file descriptors refer to.
 use crate::fs::{self, Kind, Node};
 use crate::ipc::{Endpoint, ServerEnd};
+use crate::mm::shared::SharedMemory;
 use crate::sched::{limits, Task};
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, WaitQueue};
 use abi::{Errno, O_CREATE, O_READ, O_TRUNC, O_WRITE};
 use alloc::sync::Arc;
 
@@ -12,6 +13,27 @@ pub enum Handle {
     File(Arc<OpenFile>),
     Server(Arc<ServerEnd>),
     Client(Arc<Endpoint>),
+    Memory(Arc<SharedMemory>),
+}
+
+impl Handle {
+    /// See `abi::PollItem`.
+    pub fn is_ready(&self) -> bool {
+        match self {
+            Handle::File(f) => f.node.is_ready(),
+            Handle::Server(s) => s.0.has_request(),
+            Handle::Client(c) => !c.is_open(),
+            Handle::Memory(_) => true,
+        }
+    }
+    pub fn queue(&self) -> Option<&WaitQueue> {
+        match self {
+            Handle::File(f) => f.node.queue(),
+            Handle::Server(s) => Some(&s.0.server),
+            Handle::Client(c) => Some(&c.clients),
+            Handle::Memory(_) => None,
+        }
+    }
 }
 
 pub struct OpenFile {
@@ -37,7 +59,10 @@ impl OpenFile {
                 node.truncate()?;
             }
         }
-        Ok(Arc::new(Self { node, flags, position: SpinLock::new(0) }))
+        Ok(Self::from_node(node, flags))
+    }
+    pub fn from_node(node: Arc<dyn Node>, flags: u64) -> Arc<Self> {
+        Arc::new(Self { node, flags, position: SpinLock::new(0) })
     }
 
     // Two processes using one OpenFile at once may both start from the same
@@ -59,6 +84,12 @@ impl OpenFile {
         let n = self.node.write_at(at, data)?;
         *self.position.lock() = at + n as u64;
         Ok(n)
+    }
+    pub fn try_write(&self, data: &[u8]) -> Result<(), Errno> {
+        if self.flags & O_WRITE == 0 {
+            return Err(Errno::Denied);
+        }
+        self.node.try_write(data)
     }
     pub fn seek(&self, to: u64) -> Result<(), Errno> {
         if to > i64::MAX as u64 {
@@ -94,6 +125,21 @@ impl Task {
         };
         files[fd] = Some(handle);
         Ok(fd as u64)
+    }
+    /// Make `target` refer to `handle`, closing what it was before.
+    pub fn set_handle(&self, target: u64, handle: Handle) -> Result<(), Errno> {
+        if target >= limits::FILES as u64 {
+            return Err(Errno::BadFd);
+        }
+        let old = {
+            let mut files = self.files.lock();
+            while files.len() <= target as usize {
+                files.push(None);
+            }
+            files[target as usize].replace(handle)
+        };
+        drop(old);
+        Ok(())
     }
     pub fn file(&self, fd: u64) -> Result<Arc<OpenFile>, Errno> {
         match self.handle(fd)? {
