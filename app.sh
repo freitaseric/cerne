@@ -3,6 +3,7 @@
 #
 # ./app.sh new <id>       create one in apps/<id>, from a small example
 # ./app.sh run <id>       try it in a window on this computer
+# ./app.sh dev <id>       the same, and reload it whenever the code changes
 # ./app.sh test <id>      run its tests on this computer
 # ./app.sh package <id>   make the package build/<id>-<version>.cerne, and with
 #                         it build/<id>.iso. Insert that into the CD drive of a
@@ -12,7 +13,7 @@ cd "$(dirname "$0")"
 
 command=${1:-} id=${2:-}
 host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
-usage() { sed -n '2,9p' "$0"; exit 2; }
+usage() { sed -n '2,10p' "$0"; exit 2; }
 [ -n "$id" ] || usage
 [[ $id =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "The id may have lower-case letters, digits and dashes."; exit 2; }
 [ "$command" = new ] || [ -d "apps/$id" ] || { echo "There is no apps/$id. Create it: ./app.sh new $id"; exit 1; }
@@ -48,7 +49,7 @@ use seiva::prelude::*;
 seiva::app! { id: "$id", title: "$id", size: (320, 160), content: content }
 
 fn content(ui: &mut Ui) {
-    let clicks = ui.remember(|| 0);
+    let clicks = ui.saved("clicks", || 0);
     ui.column(Modifier::new().padding(16).gap(12), |ui| {
         ui.title("Olá!");
         ui.text(format!("Cliques: {}", clicks.get()));
@@ -62,6 +63,23 @@ RUST
     echo "Created apps/$id. Edit apps/$id/src/main.rs, then: ./app.sh run $id" ;;
 run)
     ${CARGO:-cargo} run -p "$id" --target "$(host)" ;;
+dev)
+    target=$(host)
+    build() { ${CARGO:-cargo} build -p "$id" --target "$target"; }
+    build
+    mkdir -p build
+    stamp=build/dev-$id.stamp
+    touch "$stamp"
+    SEIVA_DEV=1 "${CARGO_TARGET_DIR:-target}/$target/debug/$id" &
+    window=$!
+    trap 'kill $window 2> /dev/null || true; rm -f "$stamp"' EXIT
+    while kill -0 $window 2> /dev/null; do
+        if [ -n "$(find "apps/$id/src" seiva/src canvas/src -name '*.rs' -newer "$stamp" -print)" ]; then
+            touch "$stamp"
+            build || echo "Still running the last version that built."
+        fi
+        sleep 0.3
+    done ;;
 test)
     ${CARGO:-cargo} test --bins --tests -p "$id" --target "$(host)" ;;
 package)

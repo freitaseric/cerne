@@ -28,6 +28,14 @@ pub(crate) trait Platform {
     /// return None now and then.
     fn event(&mut self, wait_ms: Option<u64>) -> Option<Event>;
     fn now_ms(&self) -> u64;
+    // For hot reload
+    fn restored(&mut self) -> alloc::vec::Vec<u8> {
+        alloc::vec::Vec::new()
+    }
+    fn keeps_state(&self) -> bool {
+        false
+    }
+    fn keep(&mut self, _state: alloc::vec::Vec<u8>) {}
 }
 
 #[cfg(target_os = "none")]
@@ -65,12 +73,22 @@ pub fn launch(id: &'static str, title: &str, w: i32, h: i32, content: Content) {
 }
 
 #[cfg(not(target_os = "none"))]
+mod dev;
+
+#[cfg(not(target_os = "none"))]
 mod pc {
     use super::*;
     use abi::gui::{ALT, CTRL, SHIFT};
     use canvas::key;
     use minifb::{InputCallback, Key, MouseButton, MouseMode, Window, WindowOptions};
     use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::{Duration, Instant}};
+
+    /// Pixels drawn to each unit of the interface. Screens of Macs are mostly
+    /// dense ones, which minifb does not report.
+    pub fn density() -> i32 {
+        let asked = std::env::var("SEIVA_SCALE").ok().and_then(|s| s.parse::<i32>().ok());
+        asked.unwrap_or(if cfg!(target_os = "macos") { 2 } else { 1 }).clamp(1, 4)
+    }
 
     const FRAME: Duration = Duration::from_millis(16);
 
@@ -110,6 +128,7 @@ mod pc {
         window: Window,
         pixels: Vec<u32>,
         size: (i32, i32),
+        scale: i32,
         typed: Keys,
         events: VecDeque<Event>,
         mouse_down: bool,
@@ -123,7 +142,7 @@ mod pc {
             let typed = Rc::new(RefCell::new(VecDeque::new()));
             window.set_input_callback(Box::new(Typed(typed.clone())));
             Ok(Self {
-                window, typed, pixels: vec![0; (w * h) as usize], size: (w, h), events: VecDeque::new(),
+                window, typed, pixels: vec![0; (w * h * density() * density()) as usize], size: (w, h), scale: density(), events: VecDeque::new(),
                 mouse_down: false, mouse: (0, 0), started: Instant::now(),
             })
         }
@@ -166,11 +185,12 @@ mod pc {
             self.size
         }
         fn canvas(&mut self) -> Canvas<'_> {
-            Canvas::new(&mut self.pixels, self.size.0, self.size.1)
+            Canvas::scaled(&mut self.pixels, self.size.0, self.size.1, self.scale)
         }
         fn present(&mut self) {
             // Errors here are followed by the window closing.
-            let _ = self.window.update_with_buffer(&self.pixels, self.size.0 as usize, self.size.1 as usize);
+            let (w, h) = (self.size.0 * self.scale, self.size.1 * self.scale);
+            let _ = self.window.update_with_buffer(&self.pixels, w as usize, h as usize);
             self.collect();
         }
         fn event(&mut self, wait_ms: Option<u64>) -> Option<Event> {
@@ -192,7 +212,12 @@ mod pc {
 #[doc(hidden)]
 pub fn launch(id: &'static str, title: &str, w: i32, h: i32, content: Content) {
     storage::set_app(id);
+    // Set by ./app.sh dev, and by the window process for the one it starts
+    if std::env::var_os(dev::CHILD).is_some() {
+        return runtime::run(&mut dev::Remote::new(w, h), content);
+    }
     match pc::Pc::open(title, w, h) {
+        Ok(mut window) if std::env::var_os("SEIVA_DEV").is_some() => dev::host(&mut window),
         Ok(mut window) => runtime::run(&mut window, content),
         Err(e) => {
             eprintln!("cannot open a window: {e}");

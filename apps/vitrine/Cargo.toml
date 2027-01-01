@@ -1,0 +1,7 @@
+[package]
+name = "vitrine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+seiva = { path = "../../seiva" }

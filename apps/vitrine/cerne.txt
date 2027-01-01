@@ -1,0 +1,6 @@
+# What the installer shows. The id must be the same as in src/main.rs.
+id = vitrine
+name = Vitrine
+version = 0.1.0
+publisher = Eric Freitas Sampaio
+summary = Os componentes e as animações da biblioteca Seiva.

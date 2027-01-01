@@ -2,7 +2,7 @@
 use crate::layout::{Focus, Kind, Node};
 use crate::platform::Platform;
 use crate::state::{self, store, Handler};
-use crate::{theme, Modifier, Ui};
+use crate::{Modifier, Theme, Ui};
 use abi::gui::{Event, CTRL, SHIFT};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use canvas::{key, rect, Canvas};
@@ -16,8 +16,40 @@ pub(crate) struct Memory {
     /// place -> (state id, composition that last used it)
     places: BTreeMap<u64, (u64, u64)>,
     composition: u64,
+    /// place -> how to write down state that outlives a reload
+    pub saved: BTreeMap<u64, fn(u64, &mut Vec<u8>)>,
+    /// place -> what was written down before the reload
+    pub restored: BTreeMap<u64, Vec<u8>>,
 }
 impl Memory {
+    /// All state declared with `Ui::saved`, as bytes
+    fn snapshot(&self) -> Vec<u8> {
+        // What the new code has not asked for yet is passed on.
+        let mut all = self.restored.clone();
+        for (place, write) in &self.saved {
+            if let Some((id, _)) = self.places.get(place) {
+                let mut bytes = Vec::new();
+                write(*id, &mut bytes);
+                all.insert(*place, bytes);
+            }
+        }
+        let mut out = Vec::new();
+        for (place, bytes) in all {
+            out.extend(place.to_le_bytes());
+            out.extend((bytes.len() as u32).to_le_bytes());
+            out.extend(bytes);
+        }
+        out
+    }
+    fn restore(&mut self, mut from: &[u8]) {
+        while let Some((head, rest)) = from.split_at_checked(12) {
+            let place = u64::from_le_bytes(head[..8].try_into().unwrap());
+            let length = u32::from_le_bytes(head[8..].try_into().unwrap()) as usize;
+            let Some((bytes, rest)) = rest.split_at_checked(length) else { break };
+            self.restored.insert(place, bytes.to_vec());
+            from = rest;
+        }
+    }
     pub fn visit(&mut self, place: u64) -> Option<u64> {
         let (id, used) = self.places.get_mut(&place)?;
         *used = self.composition;
@@ -29,9 +61,11 @@ impl Memory {
     /// Drop the state of everything that is no longer part of the interface.
     fn sweep(&mut self) {
         let now = self.composition;
-        self.places.retain(|_, (id, used)| {
+        let saved = &mut self.saved;
+        self.places.retain(|place, (id, used)| {
             if *used != now {
                 state::forget(*id);
+                saved.remove(place);
             }
             *used == now
         });
@@ -53,7 +87,12 @@ pub(crate) struct Runtime {
     /// place -> when it is due
     due: BTreeMap<u64, u64>,
     redraw: bool,
+    theme: Theme,
+    /// When the next frame of an animation is due
+    frame: Option<u64>,
 }
+
+const FRAME_MS: u64 = 16;
 
 /// State changed during composition leads to another one right away, but not
 /// forever.
@@ -65,8 +104,16 @@ impl Runtime {
         let root = Node::new(0, Modifier::new(), Kind::Stack, Vec::new());
         Self {
             content, size, memory: Memory::default(), root, focus: Focus::default(), timers: Vec::new(),
-            due: BTreeMap::new(), redraw: true,
+            due: BTreeMap::new(), redraw: true, theme: Theme::CERNE, frame: None,
         }
+    }
+
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.memory.snapshot()
+    }
+    /// Before the first composition
+    pub fn restore(&mut self, state: &[u8]) {
+        self.memory.restore(state);
     }
 
     /// Bring the element tree up to date. True if there is something to draw.
@@ -76,9 +123,11 @@ impl Runtime {
                 break;
             }
             self.memory.composition += 1;
-            let mut ui = Ui::new(&mut self.memory);
+            let mut ui = Ui::new(&mut self.memory, self.theme, now);
             (self.content)(&mut ui);
             let (children, effects, timers) = (ui.children, ui.effects, ui.timers);
+            self.theme = ui.theme;
+            self.frame = ui.animating.then_some(now + FRAME_MS);
             self.memory.sweep();
             self.root = Node::new(0, Modifier::new(), Kind::Stack, children);
             self.root.lay_out(self.size.0, self.size.1);
@@ -87,7 +136,7 @@ impl Runtime {
             for (place, ms, _) in &self.timers {
                 self.due.entry(*place).or_insert(now + ms);
             }
-            if self.focus.key.is_some_and(|k| self.root.find(k).is_none()) {
+            if self.focus.key.is_some_and(|k| self.root.top().find(k).is_none()) {
                 self.focus = Focus::default();
             }
             self.keep_cursor_inside();
@@ -104,12 +153,16 @@ impl Runtime {
         }
     }
     pub fn draw(&self, canvas: &mut Canvas) {
-        canvas.fill(rect(0, 0, self.size.0, self.size.1), theme::PAPER);
-        self.root.draw(canvas, &self.focus);
+        canvas.fill(rect(0, 0, self.size.0, self.size.1), self.theme.surface);
+        self.root.draw(canvas, &self.focus, &self.theme);
     }
 
     /// Run timers that are due.
     pub fn run_timers(&mut self, now: u64) {
+        if self.frame.is_some_and(|due| due <= now) {
+            self.frame = None;
+            store(|s| s.changed.set(true));
+        }
         for (place, ms, f) in self.timers.clone() {
             if self.due.get(&place).is_some_and(|&d| d <= now) {
                 // From now on, so that a slow program does not fall behind.
@@ -120,7 +173,7 @@ impl Runtime {
     }
     /// Milliseconds until the next timer
     pub fn next_timer(&self, now: u64) -> Option<u64> {
-        self.due.values().min().map(|d| d.saturating_sub(now))
+        self.due.values().copied().chain(self.frame).min().map(|d| d.saturating_sub(now))
     }
 
     fn set_focus(&mut self, key: Option<u64>, cursor: usize) {
@@ -134,16 +187,18 @@ impl Runtime {
             Event::Close => return false,
             Event::Down { x, y } => {
                 let (x, y) = (x as i32, y as i32);
-                let hit = self.root.at(x, y, &Node::is_focusable).map(|n| (n.key, n.cursor_at(x, &self.focus)));
+                let hit = self.root.top().at(x, y, &Node::is_focusable).map(|n| (n.key, n.cursor_at(x, &self.focus)));
                 let (key, cursor) = hit.map_or((None, 0), |(k, c)| (Some(k), c));
                 self.set_focus(key, cursor);
                 self.focus.pressed = key;
+                self.point(x, y);
             }
+            Event::Drag { x, y } => self.point(x as i32, y as i32),
             // Moving away before letting go cancels a click.
             Event::Up { x, y } => {
                 let pressed = self.focus.pressed.take();
                 self.redraw = true;
-                let hit = self.root.at(x as i32, y as i32, &Node::is_focusable);
+                let hit = self.root.top().at(x as i32, y as i32, &Node::is_focusable);
                 let clicked = hit.filter(|n| Some(n.key) == pressed).and_then(|n| n.modifier.on_click.clone());
                 if let Some(f) = clicked {
                     f();
@@ -151,21 +206,30 @@ impl Runtime {
             }
             Event::Wheel { by, x, y } => {
                 let scrolls = |n: &Node| matches!(n.kind, Kind::Scroll(_));
-                if let Some(Node { kind: Kind::Scroll(offset), .. }) = self.root.at(x as i32, y as i32, &scrolls) {
+                if let Some(Node { kind: Kind::Scroll(offset), .. }) = self.root.top().at(x as i32, y as i32, &scrolls) {
                     offset.update(|o| *o = (*o + 48 * by as i32).max(0));
                 }
             }
             Event::Key { code: key::TAB, mods, .. } => self.move_focus(mods & SHIFT != 0),
             Event::Key { code, ch, mods } => self.type_key(code, ch, mods),
-            Event::Drag { .. } | Event::Focus(_) => {}
+            Event::Focus(_) => {}
         }
         true
     }
 
+    /// Tell the element held by the mouse where the mouse is.
+    fn point(&mut self, x: i32, y: i32) {
+        let Some(node) = self.focus.pressed.and_then(|k| self.root.find(k)) else { return };
+        if let Some(f) = node.modifier.on_pointer.clone() {
+            f(x - node.rect.x, y - node.rect.y, node.rect.w, node.rect.h);
+        }
+    }
+
     fn move_focus(&mut self, backwards: bool) {
         let mut all = Vec::new();
-        self.root.visit(&mut |n| {
-            if n.is_focusable() {
+        self.root.top().visit(&mut |n| {
+            // Not what only follows the mouse, nor what is behind a dialog
+            if n.is_focusable() && !n.modifier.modal && n.takes_keys() {
                 let end = if let Kind::Field(f) = &n.kind { f.value.chars().count() } else { 0 };
                 all.push((n.key, end));
             }
@@ -184,10 +248,20 @@ impl Runtime {
     }
 
     fn type_key(&mut self, code: u16, ch: Option<char>, mods: u16) {
+        // Escape closes a dialog: its outermost element is the one to click.
+        let top = self.root.top();
+        if code == key::ESC && top.modifier.modal {
+            if let Some(f) = top.modifier.on_click.clone() {
+                f();
+            }
+            return;
+        }
         let Some(node) = self.focus.key.and_then(|k| self.root.find(k)) else { return };
         let Kind::Field(field) = &node.kind else {
             if let (Some('\n' | ' '), Some(f)) = (ch, node.modifier.on_click.clone()) {
                 f();
+            } else if let Some(f) = node.modifier.on_key.clone() {
+                f(code);
             }
             return;
         };
@@ -234,6 +308,7 @@ impl Runtime {
 /// The main loop
 pub(crate) fn run(platform: &mut impl Platform, content: Content) {
     let mut rt = Runtime::new(content, platform.size());
+    rt.restore(&platform.restored());
     loop {
         rt.run_timers(platform.now_ms());
         if store(|s| s.quit.get()) {
@@ -242,6 +317,9 @@ pub(crate) fn run(platform: &mut impl Platform, content: Content) {
         if rt.refresh(platform.now_ms()) {
             rt.draw(&mut platform.canvas());
             platform.present();
+            if platform.keeps_state() {
+                platform.keep(rt.snapshot());
+            }
         }
         // Only now: the composition may have brought new timers.
         let wait = rt.next_timer(platform.now_ms());
@@ -265,6 +343,18 @@ impl TestWindow {
         let mut t = Self { rt: Runtime::new(content, (w, h)), now: 0 };
         t.rt.refresh(0);
         t
+    }
+    /// A window of the same application as it is after a hot reload, with the
+    /// state that `snapshot` wrote down.
+    pub fn reloaded(w: i32, h: i32, content: Content, snapshot: &[u8]) -> Self {
+        let mut t = Self { rt: Runtime::new(content, (w, h)), now: 0 };
+        t.rt.restore(snapshot);
+        t.rt.refresh(0);
+        t
+    }
+    /// The state declared with `Ui::saved`
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.rt.snapshot()
     }
     /// All texts that are at least partly visible, in order
     pub fn texts(&self) -> Vec<String> {

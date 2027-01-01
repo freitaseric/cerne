@@ -26,7 +26,7 @@ fn salvar(lista: &[Tarefa]) -> Result<(), String> {
 
 fn tarefas(ui: &mut Ui) {
     let lista = ui.remember(carregar);
-    let nova = ui.remember(String::new);
+    let nova = ui.saved("nova", String::new);
     let erro = ui.remember(|| None::<String>);
 
     // Toda mudança passa por aqui, para ser guardada na hora.
