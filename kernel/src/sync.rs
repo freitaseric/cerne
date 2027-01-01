@@ -1,6 +1,7 @@
 //! Locks. This kernel runs on one CPU, so "interrupts off" means "nobody else
 //! runs". Every primitive here relies on that; going multi-core starts here.
 use crate::{arch, sched};
+use abi::{Errno, FOREVER};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -83,15 +84,43 @@ impl WaitQueue {
             if let Some(r) = ready() {
                 return r;
             }
-            let me = sched::current_pid();
-            {
-                let mut waiting = self.0.lock();
-                if !waiting.contains(&me) {
-                    waiting.push(me);
-                }
-            }
+            self.enlist();
             sched::block();
         }
+    }
+    fn enlist(&self) {
+        let me = sched::current_pid();
+        let mut waiting = self.0.lock();
+        if !waiting.contains(&me) {
+            waiting.push(me);
+        }
+    }
+    /// Like `wait_for`, but gives up after a time and, if `interruptible`, when
+    /// the waiting process is killed.
+    pub fn wait_limited<R>(
+        &self, timeout_ms: u64, interruptible: bool, mut ready: impl FnMut() -> Option<R>,
+    ) -> Result<R, Errno> {
+        let deadline = (timeout_ms != FOREVER).then(|| sched::deadline(timeout_ms));
+        let result = loop {
+            let _irq = IrqGuard::new();
+            if let Some(r) = ready() {
+                break Ok(r);
+            }
+            if interruptible && sched::current_killed() {
+                break Err(Errno::Interrupted);
+            }
+            if let Some(d) = deadline {
+                if !sched::set_alarm(d) {
+                    break Err(Errno::TimedOut);
+                }
+            }
+            self.enlist();
+            sched::block();
+        };
+        if let Some(d) = deadline {
+            sched::clear_alarm(d);
+        }
+        result
     }
     pub fn wake_all(&self) {
         // Drain in place: keeps the buffer, so waking never allocates.

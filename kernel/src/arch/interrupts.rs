@@ -1,6 +1,6 @@
 //! IDT, legacy interrupt controller and timer, and the single trap handler.
 use super::{inb, outb, segments, TrapFrame};
-use crate::sync::SpinLock;
+use crate::sync::{IrqGuard, SpinLock};
 use crate::{sched, syscall};
 use alloc::{boxed::Box, vec::Vec};
 use core::arch::asm;
@@ -58,7 +58,13 @@ pub fn init() {
     unmask(TIMER_IRQ);
 }
 
-fn unmask(irq: u8) {
+pub fn mask(irq: u8) {
+    let _irq = IrqGuard::new();
+    let port = if irq >= 8 { 0xA1 } else { 0x21 };
+    unsafe { outb(port, inb(port) | 1 << (irq % 8)) };
+}
+pub fn unmask(irq: u8) {
+    let _irq = IrqGuard::new();
     unsafe {
         if irq >= 8 {
             outb(0xA1, inb(0xA1) & !(1 << (irq - 8)));
@@ -147,6 +153,12 @@ extern "C" fn trap_handler(frame: &mut TrapFrame) {
     if frame.rflags & 0x200 != 0 {
         super::disable_interrupts();
         sched::reschedule_if_needed();
+        // Nothing of this task's is on the kernel stack but this frame, so it
+        // can end here. The timer brings even an endless loop to this point.
+        if frame.from_user() && sched::current_killed() {
+            super::enable_interrupts();
+            sched::exit(abi::KILLED_ON_REQUEST);
+        }
     }
 }
 

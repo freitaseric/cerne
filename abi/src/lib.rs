@@ -52,6 +52,22 @@ numbered!(Sys: u64 {
     LowerWeight = 15,
     /// (fd, absolute offset)
     Seek = 16,
+    /// (pid): end a process. Only processes can be killed, not kernel tasks.
+    Kill = 17,
+    /// (name, name_len) -> fd. Become the server known by this name.
+    Listen = 18,
+    /// (name, name_len) -> fd, for `Call`
+    Connect = 19,
+    /// (fd, *mut Message, timeout ms): send a request, wait for the answer,
+    /// which replaces the message.
+    Call = 20,
+    /// (fd, *mut Message, timeout ms) -> token of the request received
+    Receive = 21,
+    /// (fd, token, *const Message)
+    Reply = 22,
+    /// (fd, timeout ms) -> bit mask of interrupt lines that fired.
+    /// Drivers only.
+    WaitInterrupt = 23,
 });
 
 numbered!(Errno: i64 {
@@ -75,6 +91,11 @@ numbered!(Errno: i64 {
     NoSuchCall = 16,
     NoChild = 17,
     TooBig = 18,
+    /// The server ended before it answered.
+    PeerGone = 19,
+    TimedOut = 20,
+    /// The waiting process is being killed.
+    Interrupted = 21,
 });
 
 pub const O_READ: u64 = 1;
@@ -84,6 +105,13 @@ pub const O_TRUNC: u64 = 8;
 
 /// Exit code of a process the kernel killed is `KILLED + cpu exception number`.
 pub const KILLED: i64 = 256;
+/// Exit code of a process that was ended by `Kill`.
+pub const KILLED_ON_REQUEST: i64 = 512;
+pub const FOREVER: u64 = u64::MAX;
+/// Most data one message can carry.
+pub const MAX_MESSAGE: usize = 32 << 10;
+/// The descriptor on which a driver process receives its requests.
+pub const DRIVER_FD: u64 = 3;
 pub const DEFAULT_WEIGHT: u64 = 64;
 pub const NAME_MAX: usize = 59;
 pub const PATH_MAX: usize = 256;
@@ -100,4 +128,33 @@ pub struct DirEntry {
 
 impl DirEntry {
     pub const EMPTY: Self = Self { size: 0, is_dir: 0, name_len: 0, name: [0; NAME_MAX], _pad: [0; 3] };
+}
+
+/// What `Call`, `Receive` and `Reply` point to.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Message {
+    /// In a request, what to do. In an answer, 0 or an error, by convention.
+    pub op: u32,
+    /// Above 0 if this request may have been carried out before.
+    pub attempt: u32,
+    pub args: [u64; 3],
+    /// Address of the data to send, and where received data goes.
+    pub data: u64,
+    /// Bytes to send; afterwards, bytes received.
+    pub len: u64,
+    /// Room for received data.
+    pub capacity: u64,
+}
+
+/// Requests to a block device driver. `args` are (unit, sector, sector count).
+pub mod block {
+    pub const UNITS: u64 = 4;
+    /// Answer: args[0] = size in sectors, 0 if there is no such unit.
+    pub const INFO: u32 = 1;
+    /// Answer: the data.
+    pub const READ: u32 = 2;
+    /// Answer: args[0] = sectors written.
+    pub const WRITE: u32 = 3;
+    pub const FLUSH: u32 = 4;
 }

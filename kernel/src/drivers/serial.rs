@@ -2,7 +2,7 @@
 use super::{CharDevice, Device, DeviceId, DeviceInfo, Driver, Probe};
 use crate::arch::{inb, outb};
 use crate::sync::{SpinLock, WaitQueue};
-use abi::Errno;
+use abi::{Errno, FOREVER};
 use alloc::{collections::VecDeque, sync::Arc};
 use core::fmt::{self, Write};
 use core::ops::Range;
@@ -89,12 +89,12 @@ impl CharDevice for Console {
         if buf.is_empty() {
             return Ok(0);
         }
-        Ok(self.readers.wait_for(|| {
+        self.readers.wait_limited(FOREVER, true, || {
             let mut input = self.input.lock();
             let n = input.len().min(buf.len());
             input.drain(..n).zip(buf.iter_mut()).for_each(|(b, out)| *out = b);
             (n > 0).then_some(n)
-        }))
+        })
     }
     fn write(&self, data: &[u8]) -> Result<usize, Errno> {
         // Small pieces, because the lock keeps interrupts off.

@@ -11,6 +11,7 @@ cat <file>        print a file (try /sys/tasks, /sys/memory, /sys/devices)
 write <file> <text>
 rm <path>         remove a file or an empty directory
 mkdir <dir>
+kill <pid>        end a process; drivers are restarted
 <program> [args]  run a program from /bin; end with & to not wait for it
 exit              stop the system";
 
@@ -40,6 +41,7 @@ fn main(_: &str) -> i64 {
             "write" => write_file(rest),
             "rm" => unlink(rest),
             "mkdir" => mkdir(rest),
+            "kill" => rest.parse().map_err(|_| Errno::Invalid).and_then(kill),
             _ => run(command, rest),
         };
         if let Err(e) = result {

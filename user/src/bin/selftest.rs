@@ -15,7 +15,7 @@ fn main(args: &str) -> i64 {
     if !args.is_empty() {
         return child(args);
     }
-    let tests: [(&str, fn()); 11] = [
+    let tests: [(&str, fn()); 14] = [
         ("bad pointers are refused", bad_pointers),
         ("bad programs are refused", bad_programs),
         ("misbehaving programs die alone", isolation),
@@ -23,8 +23,11 @@ fn main(args: &str) -> i64 {
         ("cpu shares follow weights", shares),
         ("sse registers survive switches", registers),
         ("quotas hold", quotas),
+        ("programs exchange messages", messages),
+        ("programs can be killed", killing),
         ("files in memory", || files("/tmp")),
         ("files on disk", || files("/disk")),
+        ("disk writes survive driver failures", driver_failures),
         ("a full disk recovers", full_disk),
         ("nothing leaks", leaks),
     ];
@@ -62,6 +65,34 @@ fn child(args: &str) -> i64 {
             "spin-low" => {
                 lower_weight(DEFAULT_WEIGHT / 4).unwrap();
                 return spin_until(n);
+            }
+            "loop" => loop {
+                core::hint::spin_loop();
+            },
+            "sleep" => sleep_ms(1_000_000),
+            "echo-server" => return echo_server(n),
+            "mute-server" => {
+                let fd = listen("mute").unwrap();
+                let mut buf = [0; 16];
+                receive(fd, &mut user::message(0, [0; 3], &mut buf, 0), FOREVER).unwrap();
+                return 0; // without answering
+            }
+            "wait-forever" => {
+                let fd = listen("idle").unwrap();
+                let mut buf = [0; 16];
+                let _ = receive(fd, &mut user::message(0, [0; 3], &mut buf, 0), FOREVER);
+            }
+            "client" => {
+                let fd = connect("echo").unwrap();
+                for i in 0..200u64 {
+                    let mut buf = (n * 1000 + i).to_le_bytes();
+                    let mut m = user::message(1, [n, i, 0], &mut buf, 8);
+                    call(fd, &mut m, FOREVER).unwrap();
+                    if m.args != [n + 1, i + 1, 0] || u64::from_be_bytes(buf) != n * 1000 + i {
+                        return 1;
+                    }
+                }
+                return 0;
             }
             "sse" => return sse(n),
             "orphan-maker" => {
@@ -264,6 +295,143 @@ fn quotas() {
     }
     close(fd).unwrap();
     unlink("/tmp/big").unwrap();
+}
+
+/// Answers `requests` times with reversed data and incremented arguments.
+fn echo_server(requests: u64) -> i64 {
+    let fd = listen("echo").unwrap();
+    let mut buf = [0; 10_000];
+    for _ in 0..requests {
+        let mut m = user::message(0, [0; 3], &mut buf, 0);
+        let token = receive(fd, &mut m, FOREVER).unwrap();
+        assert_eq!(reply(fd, token + 1000, &m), Err(Errno::NotFound)); // no such request
+        buf[..m.len as usize].reverse();
+        (m.op, m.args) = (0, [m.args[0] + 1, m.args[1] + 1, 0]);
+        reply(fd, token, &m).unwrap();
+        assert_eq!(reply(fd, token, &m), Err(Errno::NotFound)); // already answered
+    }
+    0
+}
+fn connect_soon(name: &str) -> u64 {
+    for _ in 0..100 {
+        match connect(name) {
+            Err(Errno::NotFound) => sleep_ms(5),
+            other => return other.unwrap(),
+        }
+    }
+    panic!("server {name} did not appear");
+}
+
+fn messages() {
+    assert_eq!(connect("echo"), Err(Errno::NotFound));
+    // One large message, then three clients at once.
+    let server = spawn(ME, "echo-server 601").unwrap();
+    let fd = connect_soon("echo");
+    let mut buf = [0; 10_000];
+    (0..buf.len()).for_each(|i| buf[i] = pattern(i));
+    let mut m = user::message(5, [1, 2, 3], &mut buf, 10_000);
+    call(fd, &mut m, 1000).unwrap();
+    assert_eq!((m.op, m.args, m.len), (0, [2, 3, 0], 10_000));
+    assert!((0..buf.len()).all(|i| buf[i] == pattern(9_999 - i)), "data was damaged");
+    let clients = [1, 2, 3].map(|n| with_number("client", n, |a| spawn(ME, a)).unwrap());
+    clients.iter().for_each(|&c| assert_eq!(wait(c).unwrap().1, 0));
+    assert_eq!(wait(server).unwrap().1, 0);
+    let mut m = user::message(5, [0; 3], &mut buf, 0);
+    assert_eq!(call(fd, &mut m, 1000), Err(Errno::PeerGone));
+    close(fd).unwrap();
+
+    // A server that dies while we wait
+    let server = spawn(ME, "mute-server").unwrap();
+    let fd = connect_soon("mute");
+    assert_eq!(call(fd, &mut m, FOREVER), Err(Errno::PeerGone));
+    close(fd).unwrap();
+    wait(server).unwrap();
+
+    // Our own server, which never answers, and bad uses
+    let server = listen("self").unwrap();
+    assert_eq!(listen("self"), Err(Errno::Busy));
+    let client = connect("self").unwrap();
+    let start = uptime_ms();
+    assert_eq!(call(client, &mut m, 50), Err(Errno::TimedOut));
+    assert!((50..150).contains(&(uptime_ms() - start)));
+    assert_eq!(receive(server, &mut m, 0), Err(Errno::TimedOut)); // the request is gone
+    assert_eq!(receive(client, &mut m, 0), Err(Errno::BadFd));
+    assert_eq!(call(server, &mut m, 0), Err(Errno::BadFd));
+    assert_eq!(wait_interrupt(server, 0), Err(Errno::Denied));
+    m.data = KERNEL_ADDRESS;
+    m.len = 8;
+    assert_eq!(call(client, &mut m, 50), Err(Errno::Fault));
+    m.len = MAX_MESSAGE as u64 + 1;
+    assert_eq!(call(client, &mut m, 50), Err(Errno::TooBig));
+    assert_eq!(syscall(Sys::Call, [client, KERNEL_ADDRESS, 50, 0]), Err(Errno::Fault));
+    close(server).unwrap();
+    close(client).unwrap();
+}
+
+fn killing() {
+    for what in ["loop", "sleep", "wait-forever"] {
+        let pid = spawn(ME, what).unwrap();
+        sleep_ms(20);
+        let start = uptime_ms();
+        kill(pid).unwrap();
+        assert_eq!(wait(pid), Ok((pid, KILLED_ON_REQUEST)), "{what}");
+        assert!(uptime_ms() - start < 100, "{what} was slow to end");
+        assert_eq!(kill(pid), Err(Errno::NotFound));
+    }
+    assert_eq!(kill(0), Err(Errno::Denied));
+    assert_eq!(kill(1), Err(Errno::Denied));
+}
+
+/// (pid, starts, interrupts) of the disk driver
+fn disk_driver() -> [u64; 3] {
+    let fd = open("/sys/devices", O_READ).unwrap();
+    let mut buf = [0; 2048];
+    let n = read(fd, &mut buf).unwrap();
+    close(fd).unwrap();
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    let line = text.lines().find(|l| l.starts_with("process ide running")).expect("no driver process");
+    ["pid ", "starts ", "interrupts "]
+        .map(|key| line.split(key).nth(1).unwrap().split(' ').next().unwrap().parse().unwrap())
+}
+
+/// In test mode the driver fails in the middle of writing a block that starts
+/// with "CHAOS <how>", once. The write must succeed all the same.
+fn driver_failures() {
+    let [_, starts, interrupts] = disk_driver();
+    assert!(interrupts > 0, "the driver gets no interrupts");
+    let stamp = uptime_ms() + (pid() << 32);
+    let mut block = [0u8; 4096];
+    let faults = ["panic", "hang", "garbage", "wild", "port"];
+    for (k, how) in faults.iter().enumerate() {
+        (16..4096).for_each(|i| block[i] = pattern(i + k));
+        block[..16].fill(0);
+        block[..6].copy_from_slice(b"CHAOS ");
+        block[6..6 + how.len()].copy_from_slice(how.as_bytes());
+        block[16..24].copy_from_slice(&stamp.to_le_bytes());
+        let fd = open("/disk/chaos", O_WRITE | O_CREATE | O_TRUNC).unwrap();
+        assert_eq!(write(fd, &block), Ok(4096), "{how}");
+        close(fd).unwrap();
+        assert_eq!(disk_driver()[1], starts + k as u64 + 1, "{how} did not end the driver");
+        assert!(on_disk(&block), "{how}: the block on the disk is damaged");
+        unlink("/disk/chaos").unwrap();
+    }
+    // Killed from outside, while idle and while busy
+    for _ in 0..5 {
+        kill(disk_driver()[0]).unwrap();
+        files("/disk");
+    }
+    println!("    the driver was restarted {} times", disk_driver()[1] - starts);
+}
+/// Look for a block on the raw disk, bypassing the file system and its cache.
+fn on_disk(block: &[u8; 4096]) -> bool {
+    let fd = open("/dev/disk0", O_READ).unwrap();
+    let mut buf = [0; 4096];
+    let mut found = false;
+    while !found && read(fd, &mut buf).unwrap() == 4096 {
+        found = buf == *block;
+    }
+    close(fd).unwrap();
+    found
 }
 
 fn pattern(i: usize) -> u8 {

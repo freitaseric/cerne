@@ -4,12 +4,13 @@
 //! its weight, and the ready task with the least runs next. Nobody starves, and
 //! CPU shares are proportional to weight.
 use crate::arch::{self, interrupts::TICKS_PER_SEC, FpuState};
-use crate::file::OpenFile;
+use crate::file::Handle;
 use crate::mm::{kstack::KernelStack, paging, user::UserMemory};
-use crate::sync::{IrqGuard, SpinLock};
-use abi::{Errno, DEFAULT_WEIGHT};
+use crate::sync::{IrqGuard, SpinLock, WaitQueue};
+use abi::{Errno, DEFAULT_WEIGHT, FOREVER};
 use alloc::{collections::{BTreeMap, BTreeSet}, format, string::String, sync::Arc, vec::Vec};
 use core::cell::UnsafeCell;
+use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub type Pid = u64;
@@ -33,7 +34,10 @@ pub struct Task {
     fpu: UnsafeCell<FpuState>,
     root: AtomicU64,
     memory: SpinLock<Option<UserMemory>>,
-    pub files: SpinLock<Vec<Option<Arc<OpenFile>>>>,
+    pub files: SpinLock<Vec<Option<Handle>>>,
+    /// I/O ports this process may use directly. Only drivers have any.
+    ports: Vec<Range<u16>>,
+    is_process: bool,
 }
 // rsp and fpu are touched only by the context switch, with interrupts off.
 unsafe impl Sync for Task {}
@@ -59,6 +63,7 @@ struct Entry {
     weight: u64,
     vtime: u64,
     cycles: u64,
+    killed: bool,
 }
 
 struct Scheduler {
@@ -110,7 +115,7 @@ impl Scheduler {
 
     fn add(&mut self, task: Arc<Task>, parent: Pid, weight: u64) {
         let (pid, vtime) = (task.pid, self.min_vtime);
-        self.tasks.insert(pid, Entry { task, parent, state: State::Ready, weight, vtime, cycles: 0 });
+        self.tasks.insert(pid, Entry { task, parent, state: State::Ready, weight, vtime, cycles: 0, killed: false });
         self.ready.insert((vtime, pid));
         self.reschedule = true;
     }
@@ -142,8 +147,10 @@ fn new_task(pid: Pid, name: String, stack: Option<KernelStack>, memory: Option<U
         stack,
         fpu: UnsafeCell::new(FpuState::new()),
         root: AtomicU64::new(memory.as_ref().map_or_else(paging::kernel_root, |m| m.root())),
+        is_process: memory.is_some(),
         memory: SpinLock::new(memory),
         files: SpinLock::new(Vec::new()),
+        ports: Vec::new(),
     }
 }
 
@@ -153,7 +160,7 @@ pub fn init() {
     let mut s = SCHED.lock();
     s.tasks.insert(
         IDLE,
-        Entry { task: idle, parent: IDLE, state: State::Running, weight: 1, vtime: 0, cycles: 0 },
+        Entry { task: idle, parent: IDLE, state: State::Running, weight: 1, vtime: 0, cycles: 0, killed: false },
     );
     s.next_pid = REAPER;
     s.charged_at = arch::cycles();
@@ -170,7 +177,7 @@ pub fn idle() -> ! {
 /// `entry` never runs and `arg` still belongs to the caller.
 pub fn spawn(
     name: &str, entry: extern "C" fn(u64) -> !, arg: u64,
-    memory: Option<UserMemory>, files: Vec<Option<Arc<OpenFile>>>,
+    memory: Option<UserMemory>, files: Vec<Option<Handle>>, ports: Vec<Range<u16>>,
 ) -> Result<Pid, Errno> {
     let stack = KernelStack::new()?;
     // What switch_context pops, then the address it returns to.
@@ -182,6 +189,7 @@ pub fn spawn(
     let mut task = new_task(0, name.into(), Some(stack), memory);
     *task.rsp.get_mut() = rsp;
     task.files = SpinLock::new(files);
+    task.ports = ports;
 
     let mut s = SCHED.lock();
     let parent = s.current;
@@ -238,6 +246,7 @@ fn schedule() {
         if let Some(stack) = &next.stack {
             arch::segments::set_kernel_stack(stack.top());
         }
+        arch::segments::set_ports(next.pid, &next.ports);
         let root = next.root.load(Relaxed);
         if root != prev.root.load(Relaxed) {
             arch::load_page_table(root);
@@ -290,23 +299,46 @@ pub fn timer_tick() {
 pub fn uptime_ms() -> u64 {
     SCHED.lock().ticks * 1000 / TICKS_PER_SEC
 }
-pub fn sleep_ms(ms: u64) {
-    let _irq = IrqGuard::new();
+/// The tick at which `ms` milliseconds from now have fully passed.
+pub fn deadline(ms: u64) -> u64 {
     // One extra tick, because the current one is already partly over.
-    let ticks = (ms.min(u64::MAX / 2000) * TICKS_PER_SEC).div_ceil(1000) + 1;
-    let until = SCHED.lock().ticks + ticks;
-    // A loop, because a finishing child also wakes its parent.
-    loop {
-        {
-            let mut s = SCHED.lock();
-            if s.ticks >= until {
-                return;
-            }
-            let key = (until, s.current);
-            s.sleepers.insert(key);
-        }
-        block();
+    SCHED.lock().ticks + (ms.min(u64::MAX / 2000) * TICKS_PER_SEC).div_ceil(1000) + 1
+}
+/// Have the current task woken at `deadline`. False if that has passed.
+pub fn set_alarm(deadline: u64) -> bool {
+    let mut s = SCHED.lock();
+    let key = (deadline, s.current);
+    s.ticks < deadline && {
+        s.sleepers.insert(key);
+        true
     }
+}
+pub fn clear_alarm(deadline: u64) {
+    let mut s = SCHED.lock();
+    let key = (deadline, s.current);
+    s.sleepers.remove(&key);
+}
+pub fn sleep_ms(ms: u64) {
+    // Nobody wakes this queue: the wait ends by time, or by being killed.
+    let _ = WaitQueue::new().wait_limited(ms.min(FOREVER - 1), true, || None::<()>);
+}
+
+/// Ask a process to end. It does so before it next runs in user mode; waits
+/// that could be long are cut short.
+pub fn kill(pid: Pid) -> Result<(), Errno> {
+    let mut s = SCHED.lock();
+    let e = s.tasks.get_mut(&pid).filter(|e| !matches!(e.state, State::Zombie(_))).ok_or(Errno::NotFound)?;
+    if !e.task.is_process {
+        return Err(Errno::Denied);
+    }
+    e.killed = true;
+    s.wake(pid);
+    Ok(())
+}
+pub fn current_killed() -> bool {
+    let mut s = SCHED.lock();
+    let pid = s.current;
+    s.entry(pid).killed
 }
 
 /// Lower the caller's CPU share; returns the previous weight.
@@ -379,6 +411,9 @@ pub fn wait(pid: Option<Pid>) -> Result<(Pid, i64), Errno> {
             });
             if !any {
                 return Err(Errno::NoChild);
+            }
+            if found.is_none() && s.entry(me).killed {
+                return Err(Errno::Interrupted);
             }
             found.map(|(p, code)| (s.tasks.remove(&p), p, code))
         };

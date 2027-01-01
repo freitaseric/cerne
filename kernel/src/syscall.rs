@@ -1,11 +1,12 @@
 //! System calls. Arguments come from untrusted code: pointers are only used
 //! through `UserMemory`, which checks them against the caller's own mappings.
 use crate::arch::{self, TrapFrame};
-use crate::file::OpenFile;
+use crate::file::{Handle, OpenFile};
+use crate::ipc::{self, Endpoint, Msg, ServerEnd};
 use crate::sched::{self, Task};
 use crate::{fs, process};
-use abi::{DirEntry, Errno, Sys, NAME_MAX, PATH_MAX};
-use alloc::{string::String, vec, vec::Vec};
+use abi::{DirEntry, Errno, Message, Sys, MAX_MESSAGE, NAME_MAX, PATH_MAX};
+use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
 const CHUNK: usize = 4096;
 
@@ -42,12 +43,14 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
                 Ok(n)
             })
         }
-        Sys::Open => me.add_file(OpenFile::open(&path(me, a, b)?, c)?),
+        Sys::Open => me.add_handle(Handle::File(OpenFile::open(&path(me, a, b)?, c)?)),
         Sys::Close => me.close(a).map(|_| 0),
         Sys::Spawn => {
             let path = path(me, a, b)?;
             let args = bytes(me, c, d, CHUNK)?;
-            let files = me.files.lock().iter().take(3).cloned().collect();
+            // Children get the standard files, but never a server's role.
+            let inherit = |h: &Option<Handle>| h.clone().filter(|h| matches!(h, Handle::File(_)));
+            let files = me.files.lock().iter().take(3).map(inherit).collect();
             process::spawn(&path, &args, files)
         }
         Sys::Wait => {
@@ -82,7 +85,62 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Uptime => Ok(sched::uptime_ms()),
         Sys::LowerWeight => sched::lower_weight(a),
         Sys::Seek => me.file(a)?.seek(b).map(|_| 0),
+        Sys::Kill => sched::kill(a).map(|_| 0),
+        Sys::Listen => me.add_handle(Handle::Server(Arc::new(ipc::listen(path(me, a, b)?)?))),
+        Sys::Connect => me.add_handle(Handle::Client(ipc::connect(&path(me, a, b)?)?)),
+        Sys::Call => {
+            let Handle::Client(endpoint) = me.handle(a)? else { return Err(Errno::BadFd) };
+            exchange(me, &endpoint, b, c).map(|_| 0)
+        }
+        Sys::Receive => {
+            let end = server(me, a)?;
+            let head = message(me, b)?;
+            let (token, msg) = end.0.receive(c, head.capacity.min(MAX_MESSAGE as u64) as usize)?;
+            if let Err(e) = store(me, b, head, &msg) {
+                // The server cannot answer what it never saw.
+                let _ = end.0.reply(token, Err(Errno::PeerGone));
+                return Err(e);
+            }
+            Ok(token)
+        }
+        Sys::Reply => {
+            let msg = load(me, &message(me, c)?)?;
+            server(me, a)?.0.reply(b, Ok(msg)).map(|_| 0)
+        }
+        Sys::WaitInterrupt => server(me, a)?.0.wait_interrupt(b),
     }
+}
+
+fn server(me: &Task, fd: u64) -> Result<Arc<ServerEnd>, Errno> {
+    match me.handle(fd)? {
+        Handle::Server(s) => Ok(s),
+        _ => Err(Errno::BadFd),
+    }
+}
+fn message(me: &Task, ptr: u64) -> Result<Message, Errno> {
+    let mut raw = [0; size_of::<Message>()];
+    me.with_memory(|m| m.copy_in(ptr, &mut raw))?;
+    // Any bytes make a valid Message: it consists of integers only.
+    Ok(unsafe { (&raw const raw as *const Message).read_unaligned() })
+}
+fn load(me: &Task, head: &Message) -> Result<Msg, Errno> {
+    let data = bytes(me, head.data, head.len, MAX_MESSAGE)?;
+    Ok(Msg { op: head.op, attempt: head.attempt, args: head.args, data })
+}
+fn store(me: &Task, ptr: u64, mut head: Message, msg: &Msg) -> Result<(), Errno> {
+    if msg.data.len() as u64 > head.capacity {
+        return Err(Errno::TooBig);
+    }
+    me.with_memory(|m| m.copy_out(head.data, &msg.data))?;
+    (head.op, head.attempt, head.args, head.len) = (msg.op, msg.attempt, msg.args, msg.data.len() as u64);
+    // Message has no implicit padding, so no kernel memory leaks out.
+    let raw = unsafe { core::slice::from_raw_parts(&raw const head as *const u8, size_of::<Message>()) };
+    me.with_memory(|m| m.copy_out(ptr, raw))
+}
+fn exchange(me: &Task, endpoint: &Endpoint, ptr: u64, timeout: u64) -> Result<(), Errno> {
+    let head = message(me, ptr)?;
+    let answer = endpoint.call(load(me, &head)?, timeout, true)?;
+    store(me, ptr, head, &answer)
 }
 
 fn offset(ptr: u64, at: usize) -> Result<u64, Errno> {

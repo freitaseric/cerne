@@ -1,0 +1,277 @@
+//! Drivers that run as ordinary processes.
+//!
+//! The kernel decides what the process may touch (I/O ports, interrupt lines),
+//! starts it, and restarts it when it dies. Requests travel as messages. A
+//! request whose driver crashed, hung or answered nonsense is repeated with the
+//! next instance, so operations must be safe to repeat; block reads, writes and
+//! flushes are.
+use super::{BlockDevice, SECTOR};
+use crate::file::{Handle, OpenFile};
+use crate::ipc::{self, Endpoint, Msg};
+use crate::sync::{SpinLock, WaitQueue};
+use crate::{log, process, sched};
+use abi::{block, Errno, FOREVER, MAX_MESSAGE, O_WRITE};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// How often one request is tried before its caller gets an error.
+const ATTEMPTS: u32 = 3;
+/// Crashes in a row without one answered request before we give up.
+const MAX_USELESS_STARTS: u64 = 5;
+const RESTART_WAIT_MS: u64 = 5_000;
+
+struct Link {
+    /// The running instance, or None while there is none.
+    instance: Option<(Arc<Endpoint>, sched::Pid)>,
+    starts: u64,
+    stopped: bool,
+}
+
+pub struct Service {
+    name: &'static str,
+    /// Kept in memory: a disk driver could not be reloaded from its own disk,
+    /// and nobody can swap the file for something else later.
+    image: Vec<u8>,
+    args: String,
+    ports: Vec<Range<u16>>,
+    irqs: Vec<u8>,
+    timeout_ms: u64,
+    link: SpinLock<Link>,
+    changed: WaitQueue,
+    answered: AtomicU64,
+    interrupts: AtomicU64,
+}
+
+static SERVICES: SpinLock<Vec<Arc<Service>>> = SpinLock::new(Vec::new());
+
+impl Service {
+    pub fn start(
+        name: &'static str, program: &str, args: String, ports: Vec<Range<u16>>, irqs: Vec<u8>, timeout_ms: u64,
+    ) -> Result<Arc<Self>, Errno> {
+        let service = Arc::new(Self {
+            name,
+            image: process::read_image(program)?,
+            args,
+            ports,
+            irqs,
+            timeout_ms,
+            link: SpinLock::new(Link { instance: None, starts: 0, stopped: false }),
+            changed: WaitQueue::new(),
+            answered: AtomicU64::new(0),
+            interrupts: AtomicU64::new(0),
+        });
+        let arg = Box::into_raw(Box::new(service.clone()));
+        sched::spawn(&format!("{name}-supervisor"), supervise, arg as u64, None, vec![], vec![])
+            .inspect_err(|_| drop(unsafe { Box::from_raw(arg) }))?;
+        SERVICES.lock().push(service.clone());
+        Ok(service)
+    }
+
+    /// End the service for good.
+    pub fn stop(&self) {
+        let pid = {
+            let mut link = self.link.lock();
+            link.stopped = true;
+            link.instance.take().map(|i| i.1)
+        };
+        pid.map(sched::kill);
+        self.changed.wake_all();
+        SERVICES.lock().retain(|s| !core::ptr::eq(&**s, self));
+    }
+    pub fn stopped(&self) -> bool {
+        self.link.lock().stopped
+    }
+
+    fn start_instance(&self) -> Result<sched::Pid, Errno> {
+        let server = ipc::endpoint(self.irqs.clone());
+        let endpoint = server.0.clone();
+        let console = || OpenFile::open("/dev/console", O_WRITE).ok().map(Handle::File);
+        let files = vec![None, console(), console(), Some(Handle::Server(Arc::new(server)))];
+        let pid = process::spawn_image(self.name, &self.image, self.args.as_bytes(), files, self.ports.clone())?;
+        let stopped = {
+            let mut link = self.link.lock();
+            if !link.stopped {
+                link.instance = Some((endpoint, pid));
+            }
+            link.starts += 1;
+            link.stopped
+        };
+        if stopped {
+            let _ = sched::kill(pid);
+        }
+        self.changed.wake_all();
+        Ok(pid)
+    }
+
+    /// Send a request, surviving driver crashes. `valid` inspects successful
+    /// answers; the driver is not trusted to get them right.
+    fn request(&self, msg: &Msg, valid: impl Fn(&Msg) -> bool) -> Result<Msg, Errno> {
+        for attempt in 0..ATTEMPTS {
+            let (endpoint, pid) = self
+                .changed
+                .wait_limited(RESTART_WAIT_MS, false, || {
+                    let link = self.link.lock();
+                    if link.stopped {
+                        return Some(Err(Errno::Io));
+                    }
+                    link.instance.clone().map(Ok)
+                })
+                .unwrap_or(Err(Errno::Io))?;
+            let problem = match endpoint.call(Msg { attempt, ..msg.clone() }, self.timeout_ms, false) {
+                Ok(answer) if answer.op != 0 => {
+                    self.answered.fetch_add(1, Relaxed);
+                    return Err(Errno::Io); // the driver works, the device does not
+                }
+                Ok(answer) if valid(&answer) => {
+                    self.answered.fetch_add(1, Relaxed);
+                    return Ok(answer);
+                }
+                Ok(_) => "gave an invalid answer",
+                Err(Errno::TimedOut) => "stopped responding",
+                Err(Errno::PeerGone) => "died during a request",
+                Err(e) => return Err(e),
+            };
+            log!("driver {} (pid {pid}) {problem}", self.name);
+            let _ = sched::kill(pid);
+            let old = {
+                let mut link = self.link.lock();
+                // Another caller may have noticed first.
+                let same = link.instance.as_ref().is_some_and(|i| i.1 == pid);
+                if same { link.instance.take() } else { None }
+            };
+            drop(old);
+        }
+        Err(Errno::Io)
+    }
+
+    /// Forward a hardware interrupt to the driver.
+    pub fn interrupt(&self, irq: u8) {
+        self.interrupts.fetch_add(1, Relaxed);
+        if let Some((endpoint, _)) = &self.link.lock().instance {
+            endpoint.interrupt(irq);
+        }
+    }
+}
+
+/// One kernel thread per service.
+extern "C" fn supervise(arg: u64) -> ! {
+    {
+        let service = *unsafe { Box::from_raw(arg as *mut Arc<Service>) };
+        let mut useless = 0;
+        while !service.stopped() {
+            let before = service.answered.load(Relaxed);
+            match service.start_instance() {
+                Ok(pid) => {
+                    let code = sched::wait(Some(pid)).map_or(0, |r| r.1);
+                    let old = {
+                        let mut link = service.link.lock();
+                        let same = link.instance.as_ref().is_some_and(|i| i.1 == pid);
+                        if same { link.instance.take() } else { None }
+                    };
+                    drop(old);
+                    if service.stopped() {
+                        break;
+                    }
+                    log!("driver {} (pid {pid}) ended with code {code}", service.name);
+                }
+                Err(e) => log!("driver {} cannot start: {e:?}", service.name),
+            }
+            if service.answered.load(Relaxed) != before {
+                useless = 0;
+            } else {
+                useless += 1;
+                if useless >= MAX_USELESS_STARTS {
+                    log!("driver {} keeps failing; giving up", service.name);
+                    service.link.lock().stopped = true;
+                    service.changed.wake_all();
+                    break;
+                }
+            }
+            sched::sleep_ms(20 * useless);
+        }
+    }
+    sched::exit(0)
+}
+
+pub fn report() -> String {
+    let services = SERVICES.lock().clone();
+    let mut out = String::new();
+    for s in services {
+        let (pid, starts, stopped) = {
+            let l = s.link.lock();
+            (l.instance.as_ref().map_or(0, |i| i.1), l.starts, l.stopped)
+        };
+        let state = if stopped { "stopped" } else { "running" };
+        let interrupts = s.interrupts.load(Relaxed);
+        out += &format!("process {} {state} pid {pid} starts {starts} interrupts {interrupts}\n", s.name);
+    }
+    out
+}
+
+/// A disk whose driver is a process.
+struct RemoteDisk {
+    service: Arc<Service>,
+    unit: u64,
+    sectors: u64,
+}
+
+/// The disks that a block service offers, as (unit, disk).
+pub fn disks(service: &Arc<Service>) -> Result<Vec<(u64, Arc<dyn BlockDevice>)>, Errno> {
+    let mut out: Vec<(u64, Arc<dyn BlockDevice>)> = Vec::new();
+    for unit in 0..block::UNITS {
+        let info = service.request(&Msg { op: block::INFO, args: [unit, 0, 0], ..Msg::default() }, |_| true)?;
+        if info.args[0] > 0 {
+            out.push((unit, Arc::new(RemoteDisk { service: service.clone(), unit, sectors: info.args[0] })));
+        }
+    }
+    Ok(out)
+}
+
+impl RemoteDisk {
+    fn check(&self, sector: u64, len: usize) -> Result<(), Errno> {
+        let end = sector.checked_add((len / SECTOR) as u64);
+        if len % SECTOR != 0 || end.is_none_or(|e| e > self.sectors) {
+            return Err(Errno::Invalid);
+        }
+        Ok(())
+    }
+}
+
+impl BlockDevice for RemoteDisk {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&self, mut sector: u64, buf: &mut [u8]) -> Result<(), Errno> {
+        self.check(sector, buf.len())?;
+        for part in buf.chunks_mut(MAX_MESSAGE) {
+            let args = [self.unit, sector, (part.len() / SECTOR) as u64];
+            let msg = Msg { op: block::READ, args, ..Msg::default() };
+            let answer = self.service.request(&msg, |a| a.data.len() == part.len())?;
+            part.copy_from_slice(&answer.data);
+            sector += args[2];
+        }
+        Ok(())
+    }
+    fn write(&self, mut sector: u64, data: &[u8]) -> Result<(), Errno> {
+        self.check(sector, data.len())?;
+        for part in data.chunks(MAX_MESSAGE) {
+            let args = [self.unit, sector, (part.len() / SECTOR) as u64];
+            let msg = Msg { op: block::WRITE, args, data: part.to_vec(), ..Msg::default() };
+            self.service.request(&msg, |a| a.args[0] == args[2])?;
+            sector += args[2];
+        }
+        Ok(())
+    }
+    fn flush(&self) -> Result<(), Errno> {
+        self.service.request(&Msg { op: block::FLUSH, args: [self.unit, 0, 0], ..Msg::default() }, |_| true).map(drop)
+    }
+}
+
+/// A driver that never works must not be restarted forever.
+pub fn self_test() {
+    let s = Service::start("hopeless-test", "/bin/selftest", "exit 3".into(), vec![], vec![], 1000).expect("starting");
+    assert!(disks(&s).is_err(), "a useless driver was believed");
+    s.changed.wait_limited(FOREVER, false, || s.stopped().then_some(())).unwrap();
+    s.stop();
+}

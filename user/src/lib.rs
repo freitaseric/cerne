@@ -83,6 +83,60 @@ pub fn lower_weight(weight: u64) -> Result<u64> {
     syscall(Sys::LowerWeight, [weight, 0, 0, 0])
 }
 
+pub fn kill(pid: u64) -> Result<()> {
+    syscall(Sys::Kill, [pid, 0, 0, 0]).map(drop)
+}
+pub fn listen(name: &str) -> Result<u64> {
+    syscall(Sys::Listen, [name.as_ptr() as u64, name.len() as u64, 0, 0])
+}
+pub fn connect(name: &str) -> Result<u64> {
+    syscall(Sys::Connect, [name.as_ptr() as u64, name.len() as u64, 0, 0])
+}
+/// A message that sends the first `len` bytes of `buf` and receives into `buf`.
+pub fn message(op: u32, args: [u64; 3], buf: &mut [u8], len: usize) -> Message {
+    assert!(len <= buf.len());
+    Message { op, attempt: 0, args, data: buf.as_mut_ptr() as u64, len: len as u64, capacity: buf.len() as u64 }
+}
+pub fn call(fd: u64, m: &mut Message, timeout_ms: u64) -> Result<()> {
+    syscall(Sys::Call, [fd, m as *mut _ as u64, timeout_ms, 0]).map(drop)
+}
+pub fn receive(fd: u64, m: &mut Message, timeout_ms: u64) -> Result<u64> {
+    syscall(Sys::Receive, [fd, m as *mut _ as u64, timeout_ms, 0])
+}
+pub fn reply(fd: u64, token: u64, m: &Message) -> Result<()> {
+    syscall(Sys::Reply, [fd, token, m as *const _ as u64, 0]).map(drop)
+}
+pub fn wait_interrupt(fd: u64, timeout_ms: u64) -> Result<u64> {
+    syscall(Sys::WaitInterrupt, [fd, timeout_ms, 0, 0])
+}
+
+/// Direct access to I/O ports. The CPU ends the process if the kernel has not
+/// granted it the port.
+pub mod io {
+    use core::arch::asm;
+    pub fn inb(port: u16) -> u8 {
+        let v;
+        unsafe { asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack, preserves_flags)) };
+        v
+    }
+    pub fn outb(port: u16, v: u8) {
+        unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack, preserves_flags)) }
+    }
+    /// Fill `buf`, of even length, with 16-bit reads.
+    pub fn read_words(port: u16, buf: &mut [u8]) {
+        unsafe {
+            asm!("rep insw", in("dx") port, inout("rdi") buf.as_mut_ptr() => _,
+                 inout("rcx") buf.len() / 2 => _, options(nostack, preserves_flags))
+        }
+    }
+    pub fn write_words(port: u16, data: &[u8]) {
+        unsafe {
+            asm!("rep outsw", in("dx") port, inout("rsi") data.as_ptr() => _,
+                 inout("rcx") data.len() / 2 => _, options(nostack, preserves_flags))
+        }
+    }
+}
+
 pub struct Stdout;
 impl fmt::Write for Stdout {
     fn write_str(&mut self, s: &str) -> fmt::Result {
