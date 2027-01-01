@@ -96,6 +96,8 @@ struct Desktop {
     clock: String,
     /// (name, program) of the entries, while the menu is open
     menu: Option<Vec<(String, String)>>,
+    /// What was last written to the log and when, if tests have asked for it
+    trace: Option<(String, u64)>,
     /// Time until which a second click shuts down
     confirm_until: u64,
     done: bool,
@@ -125,6 +127,7 @@ fn main(_: &str) -> i64 {
         keymap: Keymap::new(layout),
         clock: String::new(),
         menu: None,
+        trace: options.split_whitespace().any(|o| o == "trace").then(|| (String::new(), 0)),
         confirm_until: 0,
         done: false,
     };
@@ -138,6 +141,7 @@ fn main(_: &str) -> i64 {
     while !d.done {
         d.tick();
         d.render();
+        d.describe();
         let mut items = vec![PollItem { fd: server, ready: 0 }];
         items.extend(input.iter().map(|&fd| PollItem { fd, ready: 0 }));
         let first_window = items.len();
@@ -192,6 +196,30 @@ impl Desktop {
         if self.confirm_until != 0 && uptime_ms() > self.confirm_until {
             self.confirm_until = 0;
             self.redraw(self.panel());
+        }
+    }
+
+    /// Tell tests what is where: one line with tabs between the items.
+    fn describe(&mut self) {
+        let Some((last, when)) = &self.trace else { return };
+        let now = uptime_ms();
+        let mut line = String::from("scene:");
+        let mut add = |kind: &str, r: Rect, name: &str| {
+            line += &format!("\t{kind} {} {} {} {} {name}", r.x, r.y, r.w, r.h);
+        };
+        self.windows.iter().for_each(|w| add("window", w.at, &w.title));
+        self.app_buttons().for_each(|(r, (name, _))| add("button", r, name));
+        add("button", self.menu_button(), MENU);
+        let area = self.menu_area();
+        for (i, (name, _)) in self.menu.iter().flatten().enumerate() {
+            add("button", rect(area.x, area.y + i as i32 * MENU_ROW, area.w, MENU_ROW), name);
+        }
+        add("button", self.power_button(), if self.confirm_until != 0 { CONFIRM } else { SHUT_DOWN });
+        line += "\tend\n";
+        // Repeated, because another program's output can get in between.
+        if *last != line || now - when > 2000 {
+            let _ = write_all(1, line.as_bytes());
+            self.trace = Some((line, now));
         }
     }
 

@@ -5,10 +5,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from qemu import Machine
 
 DISK, APP = "build/install.img", "build/tarefas.iso"
-APPS, FILES = (440, 752), (194, 752)
-# Entries count from the bottom: the last one in the menu is always here.
-LAST = (480, 722)
-GREEN, RED, SELECTED = "1f6f5c", "b3402e", "cfe5de"
+RED, SELECTED = "b3402e", "cfe5de"
 
 
 def check(condition, what):
@@ -19,8 +16,9 @@ def check(condition, what):
     print("ok ", what)
 
 
-def count(color, x0, y0, x1, y1):
-    """Pixels of a color in a part of the screen"""
+def count(color, w, x0=0, y0=0, x1=None, y1=None):
+    """Pixels of a color in a part of a window"""
+    (x0, y0), (x1, y1) = w.at(x0, y0), w.at(w.w if x1 is None else x1, w.h if y1 is None else y1)
     width, pixels = m.screen()
     want = bytes.fromhex(color)
     rows = (pixels[(y * width + x0) * 3:(y * width + x1) * 3] for y in range(y0, y1))
@@ -39,38 +37,27 @@ def checksum(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def open_installer(entry):
-    m.click(*APPS)
-    m.click(*entry)
-    until(lambda: m.pixel(400, 30) == GREEN, "the installer opens from the menu")
+def open_installer():
+    m.press("Apps")
+    w = m.start("Installer")
     time.sleep(1)
+    return w
 
 
 def boot():
     machine = Machine(DISK, "")
     machine.wait_for("desktop: 1024x768")
-    time.sleep(0.5)
     return machine
 
 
-def close_all():
-    for _ in range(4):
-        m.key("alt", "f4")
-        time.sleep(0.3)
-
-
 def title():
-    """Which page the wizard (the second window) shows, by the width of its title"""
+    """Which page the wizard shows, by the width of its title"""
+    w = m.top("Installer")
     width, pixels = m.screen()
-    ink = [x for y in range(90, 130) for x in range(130, 600)
+    ink = [x for y in range(w.y + 12, w.y + 52) for x in range(w.x + 14, w.x + 484)
            if pixels[(y * width + x) * 3:][:3].hex() == "23272e"]
     width = max(ink) - min(ink) if ink else 0
     return "done" if 50 < width < 64 else "other"
-
-
-def app_is_open():
-    """The wizard is wider than the application, which takes its place or the next."""
-    return m.pixel(600, 58) != GREEN and GREEN in (m.pixel(480, 58), m.pixel(480, 86))
 
 
 def update(version, size):
@@ -99,13 +86,12 @@ def wizard(disc, install):
     """Open the package on a disc from Files, and go through the pages."""
     m.insert(disc)
     time.sleep(1)
-    m.click(*FILES)
-    until(lambda: m.pixel(300, 30) == GREEN, "Files opens")
+    m.start("Files")
     time.sleep(0.5)
     m.type("\n")
     time.sleep(3)
     m.type("\n")
-    until(lambda: m.pixel(500, 58) == GREEN, "the package opens in a wizard")
+    m.top("Installer")
     time.sleep(2)
     if install:
         m.type("\t\t ")  # Next
@@ -117,18 +103,17 @@ def wizard(disc, install):
 
 def version_on_disk(version, what):
     """Ask in a terminal and read the answer off the screen."""
-    m.click(45, 752)
-    until(lambda: m.pixel(400, 30) == GREEN, "the terminal opens")
+    w = m.start("Terminal")
     time.sleep(0.5)
     m.type("cat /disk/apps/tarefas/manifest\n")
     time.sleep(1)
-    text = terminal_line(4)
-    close_all()
+    text = terminal_line(w, 4)
+    m.close_all()
     check(f"version = {version}" == text, what)
 
 
-def terminal_line(row):
-    """Read a line of the first terminal window by comparing its pixels with the font."""
+def terminal_line(w, row):
+    """Read a line of a terminal window by comparing its pixels with the font."""
     with open("font/src/spleen-8x16.bin", "rb") as f:
         font = f.read()
     glyphs = {font[c * 16:c * 16 + 16]: chr(c) for c in range(255, 31, -1)}
@@ -139,7 +124,7 @@ def terminal_line(row):
         for y in range(16):
             bits = 0
             for x in range(8):
-                at = ((54 + row * 16 + y) * width + 64 + column * 8 + x) * 3
+                at = ((w.y + 4 + row * 16 + y) * width + w.x + 4 + column * 8 + x) * 3
                 bits = bits * 2 + (pixels[at:at + 3].hex() == "d6dee0")
             rows.append(bits)
         text += glyphs.get(bytes(rows), "?")
@@ -152,11 +137,9 @@ with open(DISK, "wb") as f:
 before = checksum(DISK)
 m = Machine(DISK, "")
 try:
-    m.wait_for("desktop: 1024x768")
-    time.sleep(0.5)
-    open_installer(LAST)
+    w = open_installer()
     m.type("\t ")
-    until(lambda: count(RED, 60, 50, 580, 300) > 50, "a disk that is not empty is refused")
+    until(lambda: count(RED, w) > 50, "a disk that is not empty is refused")
     m.command("quit")
     m.end()
     check(checksum(DISK) == before, "and not changed")
@@ -164,9 +147,7 @@ try:
     with open(DISK, "wb") as f:
         f.truncate(32 << 20)
     m = Machine(DISK, "")
-    m.wait_for("desktop: 1024x768")
-    time.sleep(0.5)
-    open_installer(LAST)
+    w = open_installer()
     m.type("\t ")
     m.wait_for("disk0 mounted on /disk", 15)
     print("ok  an empty disk is set up")
@@ -178,27 +159,27 @@ try:
         f.write(good[:100_000] + bytes([good[100_000] ^ 1]) + good[100_001:])
     with open("build/other.iso", "wb") as f:
         f.write(bytes(i * 7 % 251 for i in range(1 << 20)))
-    m.key("alt", "f4")
+    m.close_all()
     for disc in ("build/damaged.iso", "build/other.iso"):
         m.insert(disc)
-        m.click(*FILES)
-        until(lambda: m.pixel(300, 30) == GREEN, "Files opens")
+        w = m.start("Files")
         m.type("\n")
         time.sleep(1.5)
-        check(count(SELECTED, 60, 78, 500, 98) < 2000, f"{disc} shows no package")
-        m.key("alt", "f4")
+        check(count(SELECTED, w, 0, 28, 440, 48) < 2000, f"{disc} shows no package")
+        m.close_all()
         m.insert(None)
         time.sleep(0.5)
 
     wizard(APP, install=True)
     until(lambda: title() == "done", "the wizard gets to its end")
     m.type("\t\t ")  # Finish, and open it
-    until(app_is_open, "the application opens")
+    m.top("Tarefas")
+    time.sleep(0.3)
     m.type("\tcomprar ração\nvacinar o gado\nCercar o PASTO\n")
     m.type("\t\t ")  # the first checkbox
     time.sleep(1)
     m.screen("build/install.ppm")
-    close_all()
+    m.close_all()
 
     # An update that is cancelled, and one that the power cut interrupts
     update("1.10.0", 3_500_000)
@@ -206,12 +187,11 @@ try:
     time.sleep(1)
     m.type("\t ")  # Cancel
     until(lambda: title() == "other", "an update can be cancelled")
-    close_all()
+    m.close_all()
     version_on_disk("1.0.0", "1.0.0 is still installed after cancelling")
     wizard("build/update.iso", install=True)
     time.sleep(1.5)
     m.process.kill()
-    os.system("pkill -9 -f build/install.img")
     m.process.wait()
     m = boot()
     version_on_disk("1.0.0", "1.0.0 is still installed after a power cut")
@@ -220,15 +200,13 @@ try:
     wizard("build/update.iso", install=True)
     until(lambda: title() == "done", "the update is installed", 90)
     m.type("\t\t ")
-    until(app_is_open, "the new version opens")
-    close_all()
+    m.top("Tarefas")
+    m.close_all()
     version_on_disk("1.10.0", "the new version is registered")
     wizard(APP, install=False)
     check(title() == "other", "an older version is not installed over it")
-    close_all()
-    m.click(974, 752)
-    m.button(True)
-    check(m.end() == 33, "shutting down")
+    m.close_all()
+    m.shut_down()
 
     m = Machine(DISK, "init=/bin/sh")
     m.wait_for("> ")
