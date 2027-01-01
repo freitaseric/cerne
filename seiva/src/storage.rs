@@ -23,6 +23,28 @@ pub fn save(name: &str, text: &str) -> Result<(), String> {
     imp::save(checked(name)?, text)
 }
 
+/// Marks a file as complete
+#[cfg(any(target_os = "none", test))]
+const END: &str = "\u{4}";
+
+/// Writes `data` to `path` by way of `path~`, so that one of the two is always
+/// complete. The caller removes the copy afterwards.
+#[cfg(any(target_os = "none", test))]
+fn replace<E>(
+    path: &str,
+    data: &str,
+    read: impl Fn(&str) -> Option<String>,
+    mut write: impl FnMut(&str, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    let copy = format!("{path}~");
+    let whole = |p: &str| read(p).is_some_and(|t| t.ends_with(END));
+    // Left alone if it is the only complete one: writing starts by emptying it.
+    if whole(path) || !whole(&copy) {
+        write(&copy, data)?;
+    }
+    write(path, data)
+}
+
 #[cfg(target_os = "none")]
 mod imp {
     use super::*;
@@ -34,12 +56,16 @@ mod imp {
         let path = format!("{}/{name}", dir());
         // A copy is there only if saving was interrupted, and then it may be
         // the only complete one.
-        let read = |p: &str| user::read_file(p, 1 << 20).ok().and_then(|d| String::from_utf8(d).ok());
         let whole = |t: String| t.strip_suffix(END).map(String::from);
-        read(&path).and_then(whole).or_else(|| read(&format!("{path}~")).and_then(whole))
+        read(&path)
+            .and_then(whole)
+            .or_else(|| read(&format!("{path}~")).and_then(whole))
     }
-    /// Marks a file as complete
-    const END: &str = "\u{4}";
+    fn read(path: &str) -> Option<String> {
+        user::read_file(path, 1 << 20)
+            .ok()
+            .and_then(|d| String::from_utf8(d).ok())
+    }
 
     pub fn save(name: &str, text: &str) -> Result<(), String> {
         let path = format!("{}/{name}", dir());
@@ -51,8 +77,7 @@ mod imp {
                 Err(e) => return Err(format!("{d}: {e:?}")),
             }
         }
-        user::write_file(&copy, data.as_bytes())
-            .and_then(|_| user::write_file(&path, data.as_bytes()))
+        replace(&path, &data, read, |p, d| user::write_file(p, d.as_bytes()))
             .and_then(|_| user::unlink(&copy))
             .map_err(|e| format!("{path}: {e:?}"))
     }
@@ -65,10 +90,19 @@ mod imp {
 
     fn dir() -> Option<PathBuf> {
         let base = env::var_os("SEIVA_DATA")
-            .or_else(|| env::var_os(if cfg!(windows) { "APPDATA" } else { "XDG_DATA_HOME" }))
+            .or_else(|| {
+                env::var_os(if cfg!(windows) {
+                    "APPDATA"
+                } else {
+                    "XDG_DATA_HOME"
+                })
+            })
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-        Some(base.join("seiva").join(crate::state::store(|s| s.app.get())))
+        Some(
+            base.join("seiva")
+                .join(crate::state::store(|s| s.app.get())),
+        )
     }
     pub fn load(name: &str) -> Option<String> {
         fs::read_to_string(dir()?.join(name)).ok()
@@ -80,5 +114,47 @@ mod imp {
             .and_then(|_| fs::write(&copy, text))
             .and_then(|_| fs::rename(&copy, &path))
             .map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, collections::HashMap};
+
+    #[test]
+    fn two_power_cuts_in_a_row_keep_a_complete_file() {
+        // The first cut left the file half written and the copy complete.
+        let disk = RefCell::new(HashMap::from([
+            ("f".into(), "ne".into()),
+            ("f~".into(), format!("old{END}")),
+        ]));
+        // The second one comes during the next save, at each of its writes.
+        for cut in 0..2 {
+            let after = RefCell::new(disk.borrow().clone());
+            let mut writes = 0;
+            let result = replace(
+                "f",
+                &format!("newer{END}"),
+                |p| after.borrow().get(p).cloned(),
+                |p, d| {
+                    let torn = writes == cut;
+                    writes += 1;
+                    let kept = if torn { &d[..2] } else { d };
+                    after
+                        .borrow_mut()
+                        .insert(String::from(p), String::from(kept));
+                    if torn {
+                        Err(())
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(
+                result.is_ok() || after.borrow().values().any(|t| t.ends_with(END)),
+                "cut at write {cut}"
+            );
+        }
     }
 }

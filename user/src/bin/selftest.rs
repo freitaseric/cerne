@@ -545,7 +545,8 @@ fn rude_window() -> i64 {
 
     // Windows come and go without a trace.
     let open_one = || assert_eq!(wait(spawn(ME, "brief-window").unwrap()).unwrap().1, 0);
-    (0..3).for_each(|_| open_one());
+    // The first ones make heaps grow, which stays. As many as are measured.
+    (0..30).for_each(|_| open_one());
     sleep_ms(300);
     let before = free_kib();
     (0..30).for_each(|_| open_one());
