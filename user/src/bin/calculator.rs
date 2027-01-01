@@ -3,7 +3,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{format, string::String};
-use user::ui::{color, key, rect, Event, Rect, Window, CW};
+use user::ui::{color, key, rect, text_width, Event, Rect, Window};
 use user::*;
 
 entry!(main);
@@ -112,7 +112,7 @@ fn main(_: &str) -> i64 {
         let mut c = w.canvas();
         c.fill(rect(0, 0, width, height), color::PAPER);
         let text = calc.display();
-        c.text(width - 12 - text.chars().count() as i32 * CW, 20, &text, color::INK);
+        c.text(width - 12 - text_width(&text), 20, &text, color::INK);
         if let Some(op) = calc.pending {
             c.glyph(10, 20, op, color::FAINT);
         }

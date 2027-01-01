@@ -174,8 +174,9 @@ long as with the same driver inside the kernel.
   AHCI (SATA), network or sound. Keyboard and mouse have to be PS/2, or USB
   that the BIOS presents as PS/2.
 - No graphics acceleration. The resolution is fixed at boot. Windows cannot be
-  resized, and there is no clipboard, undo or text selection. The font covers
-  Western European languages only.
+  resized, and there is no undo or text selection. Programs can use a clipboard
+  (`Window::copy` and `paste`), but none of those included does so yet. The font
+  covers Western European languages only.
 - No users or file permissions, so any program can `kill` any other.
   Any program,
   installed ones included, can read `/dev/input` (what is typed) and all files.

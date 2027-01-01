@@ -185,13 +185,13 @@ class Machine:
             self._step(dx, dy)
             x, y = x - dx, y - dy
 
-    def button(self, down):
-        self._mouse({"type": "btn", "data": {"button": "left", "down": down}})
+    def button(self, down, button="left"):
+        self._mouse({"type": "btn", "data": {"button": button, "down": down}})
 
-    def click(self, x, y):
+    def click(self, x, y, button="left"):
         self.move(x, y)
-        self.button(True)
-        self.button(False)
+        self.button(True, button)
+        self.button(False, button)
         time.sleep(0.2)
 
     def drag(self, x, y, dx, dy):

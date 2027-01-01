@@ -2,7 +2,7 @@
 use crate::state::{Handler, State};
 use crate::{Align, Arrange, Modifier, Theme};
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
-use canvas::{rect, Canvas, Rect, CH, CW};
+use canvas::{rect, text_width, Canvas, Rect, CH};
 
 pub(crate) struct Field {
     pub value: String,
@@ -77,10 +77,10 @@ impl Node {
 
         let content = match &self.kind {
             Kind::Text(text) => {
-                let cell = (CW * self.scale(), CH * self.scale());
-                self.lines = wrap(text, (inner.0 / cell.0).max(1) as usize);
-                let longest = self.lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as i32;
-                (longest * cell.0, self.lines.len() as i32 * cell.1)
+                let scale = self.scale();
+                self.lines = wrap(text, inner.0 / scale);
+                let widest = self.lines.iter().map(|l| text_width(l)).max().unwrap_or(0);
+                (widest * scale, self.lines.len() as i32 * CH * scale)
             }
             Kind::Field(_) => (160.min(inner.0), CH),
             Kind::Progress(..) | Kind::Canvas(_) => (inner.0, 0),
@@ -239,18 +239,18 @@ impl Node {
                     }
                 }
                 Kind::Field(f) => {
-                    let columns = (inner.w / CW).max(1) as usize;
-                    let first = first_visible(focused, focus.cursor, columns);
+                    let cursor = if focused { focus.cursor } else { 0 };
+                    let shown = &f.value[first_visible(&f.value, cursor, inner.w)..];
                     let y = inner.y + (inner.h - CH) / 2;
                     let c = &mut c.clipped(rect(inner.x - 1, self.rect.y, inner.w + 2, self.rect.h));
                     if f.value.is_empty() {
                         c.smooth_text(inner.x, y, &f.hint, theme.on_surface_variant, 1);
                     } else {
-                        let shown: String = f.value.chars().skip(first).take(columns + 1).collect();
-                        c.smooth_text(inner.x, y, &shown, m.color.unwrap_or(theme.on_surface), 1);
+                        c.smooth_text(inner.x, y, shown, m.color.unwrap_or(theme.on_surface), 1);
                     }
                     if focused {
-                        let x = inner.x + (focus.cursor - first) as i32 * CW;
+                        let after = &f.value[byte_at(&f.value, cursor)..];
+                        let x = inner.x + text_width(&shown[..shown.len() - after.len()]);
                         c.fill(rect(x - 1, y, 1, CH), theme.primary);
                     }
                 }
@@ -308,9 +308,16 @@ impl Node {
     pub fn cursor_at(&self, x: i32, focus: &Focus) -> usize {
         let Kind::Field(f) = &self.kind else { return 0 };
         let inner_w = self.rect.w - self.modifier.padding[0] - self.modifier.padding[2];
-        let first = first_visible(focus.key == Some(self.key), focus.cursor, (inner_w / CW).max(1) as usize);
-        let column = (x - self.rect.x - self.modifier.padding[0] + CW / 2).max(0) / CW;
-        (first + column as usize).min(f.value.chars().count())
+        let cursor = if focus.key == Some(self.key) { focus.cursor } else { 0 };
+        let first = first_visible(&f.value, cursor, inner_w);
+        let mut room = x - self.rect.x - self.modifier.padding[0];
+        // A click on the right half of a character means the place after it.
+        let passed = f.value[first..].chars().take_while(|&c| {
+            let w = char_width(c);
+            room -= w;
+            room >= -w / 2
+        });
+        f.value[..first].chars().count() + passed.count()
     }
 }
 
@@ -322,40 +329,70 @@ fn outline(c: &mut Canvas, r: Rect, radius: i32, color: u32) {
     }
 }
 
-/// The first character shown in a field, so that the cursor is in view
-fn first_visible(focused: bool, cursor: usize, columns: usize) -> usize {
-    if focused { cursor.saturating_sub(columns) } else { 0 }
+fn char_width(c: char) -> i32 {
+    text_width(c.encode_utf8(&mut [0; 4]))
+}
+/// Where the character number `n` of a text begins
+fn byte_at(text: &str, n: usize) -> usize {
+    text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
+}
+/// Where the part of a field's text that is shown begins, so that the cursor is
+/// in view
+fn first_visible(text: &str, cursor: usize, width: i32) -> usize {
+    let before = &text[..byte_at(text, cursor)];
+    let mut room = width;
+    let fitting = before.char_indices().rev().take_while(|&(_, c)| {
+        room -= char_width(c);
+        room >= 0
+    });
+    fitting.last().map_or(before.len(), |(i, _)| i)
 }
 fn darker(color: u32) -> u32 {
     (color >> 1 & 0x7F7F7F) + (color >> 2 & 0x3F3F3F)
 }
 
-/// Break text into lines of at most `columns` characters, between words if
-/// possible.
-fn wrap(text: &str, columns: usize) -> Vec<String> {
+/// Break text into lines that fit into `width`, between words if possible. Each
+/// has at least one character.
+fn wrap(text: &str, width: i32) -> Vec<String> {
+    let space = text_width(" ");
     let mut lines = vec![];
     for paragraph in text.split('\n') {
         let mut line = String::new();
-        let mut len = 0;
+        let mut used = 0;
         for word in paragraph.split(' ') {
-            let n = word.chars().count();
-            if len > 0 && len + 1 + n > columns {
+            if !line.is_empty() && used + space + text_width(word) > width {
                 lines.push(core::mem::take(&mut line));
-                len = 0;
-            } else if len > 0 || !line.is_empty() {
+                used = 0;
+            } else if !line.is_empty() {
                 line.push(' ');
-                len += 1;
+                used += space;
             }
             for c in word.chars() {
-                if len >= columns {
+                if !line.is_empty() && used + char_width(c) > width {
                     lines.push(core::mem::take(&mut line));
-                    len = 0;
+                    used = 0;
                 }
                 line.push(c);
-                len += 1;
+                used += char_width(c);
             }
         }
         lines.push(line);
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_breaks_and_scrolls_by_width() {
+        let w = |n: &str| text_width(n);
+        assert_eq!(wrap("um dois três", w("um dois")), ["um dois", "três"]);
+        assert_eq!(wrap("açaí\n\nabcdef", w("açaí")), ["açaí", "", "abcd", "ef"]);
+        assert_eq!(wrap("ab", 0), ["a", "b"]);
+        // The cursor is after the "d", and three characters fit before it.
+        assert_eq!(first_visible("çbcdef", 4, w("bcd")), "ç".len());
+        assert_eq!(first_visible("çbcdef", 2, w("bcd")), 0);
+    }
 }

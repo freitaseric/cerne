@@ -80,6 +80,12 @@ impl Rect {
     }
 }
 
+/// How wide `text` is when drawn at the font's own size. Each character adds to
+/// it, whatever its neighbors are.
+pub fn text_width(text: &str) -> i32 {
+    text.chars().count() as i32 * CW
+}
+
 /// Something to draw on. Nothing outside `clip` changes.
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
@@ -225,8 +231,7 @@ impl<'a> Canvas<'a> {
     pub fn button(&mut self, r: Rect, label: &str, down: bool) {
         self.fill(r, if down { color::SELECTED } else { color::PANEL });
         self.frame(r, color::LINE);
-        let w = label.chars().count() as i32 * CW;
-        self.text(r.x + (r.w - w) / 2, r.y + (r.h - CH) / 2, label, color::INK);
+        self.text(r.x + (r.w - text_width(label)) / 2, r.y + (r.h - CH) / 2, label, color::INK);
     }
 }
 
