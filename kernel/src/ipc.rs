@@ -6,6 +6,7 @@
 //! `PeerGone`. Callers can also set a time limit, so nobody has to trust a
 //! server to answer.
 use crate::arch::interrupts;
+use crate::drivers::pci;
 use crate::file::Handle;
 use crate::sched;
 use crate::sync::{SpinLock, WaitQueue};
@@ -39,11 +40,14 @@ struct State {
     calls: BTreeMap<u64, Call>,
     /// Bit n: line `irqs[n]` fired since the server last looked.
     fired: u64,
+    answered: bool,
 }
 
 pub struct Endpoint {
     name: Option<String>,
     irqs: Vec<u8>,
+    /// The device that the server drives, if it may use DMA
+    pub device: Option<Arc<pci::Function>>,
     state: SpinLock<State>,
     pub server: WaitQueue,
     pub clients: WaitQueue,
@@ -65,27 +69,33 @@ impl Drop for ServerEnd {
     }
 }
 
-/// An endpoint without a name, reachable only through the returned objects.
-/// `irqs` are the interrupt lines its server may wait for.
-pub fn endpoint(irqs: Vec<u8>) -> ServerEnd {
-    new_endpoint(None, irqs)
-}
-fn new_endpoint(name: Option<String>, irqs: Vec<u8>) -> ServerEnd {
-    let state = State { open: true, next_token: 1, calls: BTreeMap::new(), fired: 0 };
-    ServerEnd(Arc::new(Endpoint { name, irqs, state: SpinLock::new(state), server: WaitQueue::new(), clients: WaitQueue::new() }))
-}
-
-pub fn listen(name: String) -> Result<ServerEnd, Errno> {
-    if name.is_empty() || name.len() > abi::NAME_MAX {
-        return Err(Errno::Invalid);
-    }
+/// The endpoint of a driver process. `irqs` are the interrupts it may wait for.
+/// Without a name, it is reachable only through the returned objects.
+pub fn endpoint(name: Option<String>, irqs: Vec<u8>, device: Option<Arc<pci::Function>>) -> Result<ServerEnd, Errno> {
+    let state = State { open: true, next_token: 1, calls: BTreeMap::new(), fired: 0, answered: false };
+    let endpoint = |name| {
+        Arc::new(Endpoint { name, irqs, device, state: SpinLock::new(state), server: WaitQueue::new(), clients: WaitQueue::new() })
+    };
+    let Some(name) = name else { return Ok(ServerEnd(endpoint(None))) };
     let mut names = NAMES.lock();
     if names.contains_key(&name) {
         return Err(Errno::Busy);
     }
-    let end = new_endpoint(Some(name.clone()), Vec::new());
+    let end = ServerEnd(endpoint(Some(name.clone())));
     names.insert(name, Arc::downgrade(&end.0));
     Ok(end)
+}
+
+/// Called for an ordinary program.
+pub fn listen(name: String) -> Result<ServerEnd, Errno> {
+    if name.is_empty() || name.len() > abi::NAME_MAX {
+        return Err(Errno::Invalid);
+    }
+    // Whoever has such a name speaks for a device.
+    if name.starts_with(abi::driver::PREFIX) {
+        return Err(Errno::Denied);
+    }
+    endpoint(Some(name), Vec::new(), None)
 }
 pub fn connect(name: &str) -> Result<Arc<Endpoint>, Errno> {
     NAMES.lock().get(name).and_then(Weak::upgrade).ok_or(Errno::NotFound)
@@ -131,8 +141,13 @@ impl Endpoint {
     pub fn is_open(&self) -> bool {
         self.state.lock().open
     }
-    pub fn has_request(&self) -> bool {
-        self.state.lock().calls.values().any(|c| matches!(c, Call::Waiting(_)))
+    /// Is there a request or an interrupt for the server?
+    pub fn has_work(&self) -> bool {
+        let s = self.state.lock();
+        s.fired != 0 || s.calls.values().any(|c| matches!(c, Call::Waiting(_)))
+    }
+    pub fn has_answered(&self) -> bool {
+        self.state.lock().answered
     }
     /// Take the oldest request, if its data fits into `capacity` bytes.
     pub fn receive(&self, timeout_ms: u64, capacity: usize) -> Result<(u64, Msg), Errno> {
@@ -155,6 +170,7 @@ impl Endpoint {
                 Some(c @ Call::Taken) => *c = Call::Answered(answer),
                 _ => return Err(Errno::NotFound),
             }
+            s.answered = true;
         }
         self.clients.wake_all();
         Ok(())

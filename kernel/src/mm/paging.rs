@@ -3,10 +3,13 @@ use super::{frame, page_down, phys_to_ptr, DIRECT_MAP, KERNEL_BASE, PAGE};
 use crate::arch;
 use crate::sync::SpinLock;
 use abi::Errno;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub const PRESENT: u64 = 1;
 pub const WRITE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
+/// For device registers: every access reaches the device, in order.
+pub const UNCACHED: u64 = 1 << 3 | 1 << 4;
 /// Write-combining, see `arch::enable_write_combining`
 pub const WRITE_COMBINING: u64 = 1 << 7;
 /// Ignored by the CPU. Marks frames that belong to a `SharedMemory`, not to the
@@ -70,6 +73,15 @@ pub fn lookup(root: u64, va: u64) -> Option<(u64, u64)> {
 
 pub fn map_kernel(va: u64, phys: u64) -> Result<(), Errno> {
     map(*KERNEL.lock(), va, phys, WRITE | NO_EXEC)
+}
+/// Make one page of device registers visible to the kernel, for good.
+/// `phys` may lie above MAX_PHYS. Returns its address.
+pub fn map_device(phys: u64) -> Result<u64, Errno> {
+    /// Far above the kernel stacks, in the same top-level entry.
+    static NEXT: AtomicU64 = AtomicU64::new(super::kstack::BASE + (256 << 30));
+    let va = NEXT.fetch_add(PAGE, Relaxed);
+    map(*KERNEL.lock(), va, phys, WRITE | NO_EXEC | UNCACHED)?;
+    Ok(va)
 }
 pub fn unmap_kernel(va: u64) -> Option<u64> {
     let root = KERNEL.lock();

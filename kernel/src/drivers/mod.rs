@@ -8,10 +8,12 @@
 mod clock;
 mod graphics;
 mod ide;
-mod pci;
+mod input;
+pub mod pci;
 mod ps2;
-mod service;
+pub mod service;
 pub mod serial;
+mod table;
 mod virtual_devices;
 
 use crate::arch::interrupts;
@@ -59,7 +61,7 @@ pub enum Device {
 pub enum DeviceId {
     /// Fixed hardware or a software device, known by name.
     Platform(&'static str),
-    Pci { vendor: u16, device: u16, class: u8, subclass: u8, interface: u8 },
+    Pci { address: pci::Address, vendor: u16, device: u16, class: u8, subclass: u8, interface: u8 },
 }
 
 #[derive(Clone)]
@@ -123,6 +125,27 @@ impl Probe {
     pub fn add_device(&mut self, name: &str, device: Device) {
         self.devices.push((name.into(), device));
     }
+    /// Publish the disks of a block service, or stop it if it does not work.
+    /// They are called disk0, disk1... and cdrom, cdrom1...
+    pub fn add_disks(&mut self, service: &Arc<service::Service>) -> Result<(), Errno> {
+        for (unit, disk) in service::disks(service).inspect_err(|_| service.stop())? {
+            // Starting from its unit, the first number that is free
+            let names = |prefix, first| (first..).map(move |n| format!("{prefix}{n}"));
+            let is_free = |name: &String| device(name).is_none() && self.devices.iter().all(|d| d.0 != *name);
+            let name = if disk.is_removable() {
+                // The first one is plain "cdrom", which programs look for.
+                core::iter::once("cdrom".into()).chain(names("cdrom", 1)).find(is_free)
+            } else {
+                names("disk", unit).find(is_free)
+            };
+            let name = name.unwrap();
+            if !disk.is_removable() {
+                crate::log!("{name}: {} MiB", (disk.sectors() * SECTOR as u64) >> 20);
+            }
+            self.add_device(&name, Device::Block(disk));
+        }
+        Ok(())
+    }
 }
 
 struct Bound {
@@ -180,10 +203,17 @@ static TEST_MODE: AtomicBool = AtomicBool::new(false);
 fn test_mode() -> bool {
     TEST_MODE.load(Relaxed)
 }
+/// How long a disk driver may take for a request
+fn disk_timeout_ms() -> u64 {
+    // In test mode drivers hang on request. A sleeping disk needs several
+    // seconds to spin up.
+    if test_mode() { 1_500 } else { 15_000 }
+}
 
 /// With `test`, drivers that run as processes crash when a test asks for it.
 pub fn init(test: bool) {
     TEST_MODE.store(test, Relaxed);
+    interrupts::enable_messages().expect("mapping the local APIC");
     for name in ["serial", "virtual", "clock", "ps2"] {
         add_hardware(DeviceInfo { id: DeviceId::Platform(name), location: "platform".into(), bars: [0; 6], memory: [0; 6], irq: 0 });
     }
@@ -194,6 +224,10 @@ pub fn init(test: bool) {
     register_driver(&clock::ClockDriver);
     register_driver(&ide::IdeDriver);
     register_driver(&ps2::Ps2Driver);
+    table::DRIVERS.iter().for_each(|d| register_driver(d));
+    if test {
+        register_driver(&table::EDU);
+    }
 }
 
 pub fn report() -> String {

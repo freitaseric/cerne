@@ -364,7 +364,21 @@ fn connect_soon(name: &str) -> u64 {
     panic!("server {name} did not appear");
 }
 
+/// How several network frames travel in one message
+fn frames() {
+    let mut answer = [0; 20];
+    let used = net::add_frame(&mut answer, 0, b"first").unwrap();
+    let used = net::add_frame(&mut answer, used, b"").unwrap();
+    let used = net::add_frame(&mut answer, used, b"the third").unwrap();
+    assert_eq!((used, net::add_frame(&mut answer, used, b"")), (20, None));
+    assert!(net::frames(&answer).eq([&b"first"[..], b"", b"the third"]));
+    assert_eq!(net::frames(&answer[..19]).count(), 2); // cut off
+    let mac = [2, 0, 0, 1, 2, 0xFF];
+    assert_eq!(net::mac_from(net::mac_to(mac)), mac);
+}
+
 fn messages() {
+    frames();
     assert_eq!(connect("echo"), Err(Errno::NotFound));
     // One large message, then three clients at once.
     let server = spawn(ME, "echo-server 601").unwrap();
@@ -400,6 +414,16 @@ fn messages() {
     assert_eq!(receive(client, &mut m, 0), Err(Errno::BadFd));
     assert_eq!(call(server, &mut m, 0), Err(Errno::BadFd));
     assert_eq!(wait_interrupt(server, 0), Err(Errno::Denied));
+    // Only drivers speak for devices, and may tell them where memory is. A
+    // server in the same place as a driver's is not enough.
+    assert_eq!(listen("dev:net0"), Err(Errno::Denied));
+    assert_eq!(listen("dev:"), Err(Errno::Denied));
+    assert_eq!(server, DRIVER_FD);
+    let memory = create_memory(4096).unwrap();
+    for (fd, page) in [(memory, 0), (memory, 1), (client, 0), (99, 0), (u64::MAX, u64::MAX)] {
+        assert_eq!(dma_address(fd, page), Err(Errno::Denied));
+    }
+    close(memory).unwrap();
     m.data = KERNEL_ADDRESS;
     m.len = 8;
     assert_eq!(call(client, &mut m, 50), Err(Errno::Fault));
@@ -493,6 +517,7 @@ fn sharing() {
     assert_eq!(syscall(Sys::Open, [p as u64, 8, O_READ, 0]), Err(Errno::Fault)); // really gone
     assert_eq!(create_memory(MAX_SHARED + 1), Err(Errno::TooBig));
     assert_eq!(create_memory(0), Err(Errno::Invalid));
+    assert_eq!(dma_address(0, 0), Err(Errno::Denied));
     // Mapping counts toward the quota.
     let memory = create_memory(4 << 20).unwrap();
     let mut maps = [core::ptr::null_mut(); 10];

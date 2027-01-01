@@ -157,6 +157,13 @@ other port. A disk driver answers the requests defined in `abi::block`. They mus
 be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
+**As a process, for a PCI device**: one line in `drivers/table.rs` and a program
+in `system/`. It gets the device's registers as memory, DMA, and interrupts by
+message (MSI). `docs/drivers.md` explains how to write one, with an example. When
+such a driver ends, the kernel first cuts the device off from memory, and only
+then frees the pages it was using. But without an IOMMU, a faulty driver can still
+have its device write anywhere while it runs.
+
 **In the kernel** (`drivers/virtual_devices.rs`, `serial.rs`): less work and
 faster, but a panic there stops the system.
 
@@ -166,13 +173,11 @@ long as with the same driver inside the kernel.
 ## What it does not do yet
 
 - **One CPU core.** The locks in `sync.rs` depend on this.
-- Which program drives which device is compiled into the kernel. New kinds
-  of driver process need some code in the kernel.
-- Driver processes get ports and interrupts, but no device memory and no DMA.
-  DMA would need an IOMMU to keep the isolation.
-- 4 GiB of RAM and 32-bit port-based PCI devices at most. No ACPI, USB, NVMe,
-  AHCI (SATA), network or sound. Keyboard and mouse have to be PS/2, or USB
-  that the BIOS presents as PS/2.
+- Which program drives which device is compiled into the kernel.
+- A driver that uses DMA is less isolated than others: there is no support for
+  an IOMMU, which would confine its device.
+- 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA), network or sound.
+  Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
 - No graphics acceleration. The resolution is fixed at boot. Windows cannot be
   resized, and there is no clipboard, undo or text selection. The font covers
   Western European languages only.
