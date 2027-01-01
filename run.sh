@@ -2,7 +2,8 @@
 # ./run.sh        build and start the desktop in a QEMU window
 # ./run.sh shell  build and start a shell on this terminal (Ctrl-A X quits)
 # ./run.sh test   build, boot several times in the emulator, check the results
-# ./run.sh iso    build a bootable image, build/cerne.iso (needs grub, xorriso)
+# ./run.sh iso    build a bootable image, build/cerne.iso (needs grub, xorriso).
+#                 On macOS, set GRUB_MKRESCUE to a grub-mkrescue for i386-pc
 # ./run.sh cd <file.iso>   start the desktop with this disc in the CD drive
 #
 # KEYMAP=us ./run.sh   for a US keyboard; the default is Brazilian ABNT2 (br)
@@ -18,8 +19,11 @@ KEYMAP=${KEYMAP:-br}
 mkdir -p build
 
 new_disk() { # the marker asks the kernel to format it; see kernel/src/fs/cfs.rs
-    printf CERNEFMT > "$1"
-    truncate -s 16M "$1"
+    dd if=/dev/zero of="$1" bs=1048576 count=16 2> /dev/null
+    printf CERNEFMT | dd of="$1" conv=notrunc 2> /dev/null
+}
+limit() { # seconds, command. macOS has no `timeout`; there, do without
+    if command -v timeout > /dev/null; then timeout "$@"; else shift; "$@"; fi
 }
 modules=$(for p in $PROGRAMS; do printf '%s,' "$BIN/$p"; done)
 qemu() { # disk, kernel command line, extra options
@@ -51,7 +55,7 @@ test)
     for boot in 1 2; do
         echo "--- boot $boot"
         code=0
-        timeout 400 "$0" _boot | tee build/boot$boot.log || code=${PIPESTATUS[0]}
+        limit 400 "$0" _boot | tee build/boot$boot.log || code=${PIPESTATUS[0]}
         [ $code = 33 ] || { echo "FAILED (status $code)"; exit 1; }
         grep -aq "boot count on this disk: $boot" build/boot$boot.log || { echo "FAILED: data did not survive"; exit 1; }
     done
@@ -89,7 +93,7 @@ iso)
         done
         echo '}'
     } > build/iso/boot/grub/grub.cfg
-    grub-mkrescue -o build/cerne.iso build/iso ;;
+    ${GRUB_MKRESCUE:-grub-mkrescue} -o build/cerne.iso build/iso ;;
 *)
-    sed -n '2,8p' "$0"; exit 2 ;;
+    sed -n '2,9p' "$0"; exit 2 ;;
 esac
