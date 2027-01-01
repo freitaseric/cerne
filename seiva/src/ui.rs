@@ -2,9 +2,10 @@
 use crate::layout::{Field, Kind, Node};
 use crate::runtime::Memory;
 use crate::state::{Effect, Handler, State};
-use crate::{theme, Align, Arrange, Modifier};
+use crate::{Align, Arrange, Modifier, Saved, Theme};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::panic::Location;
+use canvas::{Canvas, Rect};
 
 /// The interface under construction.
 ///
@@ -15,6 +16,12 @@ pub struct Ui<'a> {
     pub(crate) memory: &'a mut Memory,
     /// Identifies the surrounding element
     group: u64,
+    /// Identifies the surrounding `key` calls only, for `saved`
+    scope: u64,
+    pub(crate) theme: Theme,
+    now: u64,
+    /// Something is moving: compose again soon.
+    pub(crate) animating: bool,
     counts: BTreeMap<u64, u32>,
     pub(crate) children: Vec<Node>,
     pub(crate) effects: Vec<Effect>,
@@ -27,10 +34,10 @@ fn hash(seed: u64, bytes: &[u8]) -> u64 {
 }
 
 impl<'a> Ui<'a> {
-    pub(crate) fn new(memory: &'a mut Memory) -> Self {
-        Self { memory, group: 0, counts: BTreeMap::new(), children: Vec::new(), effects: Vec::new(), timers: Vec::new() }
+    pub(crate) fn new(memory: &'a mut Memory, theme: Theme, now: u64) -> Self {
+        Self { memory, theme, now, scope: 0, animating: false, group: 0, counts: BTreeMap::new(), children: Vec::new(), effects: Vec::new(), timers: Vec::new() }
     }
-    fn place(&mut self, at: &Location) -> u64 {
+    pub(crate) fn place(&mut self, at: &Location) -> u64 {
         let mut h = hash(self.group, at.file().as_bytes());
         h = hash(h, &at.line().to_le_bytes());
         h = hash(h, &at.column().to_le_bytes());
@@ -39,7 +46,7 @@ impl<'a> Ui<'a> {
         hash(h, &count.to_le_bytes())
     }
     /// Run `content` inside another element and return its children.
-    fn inside(&mut self, group: u64, content: impl FnOnce(&mut Ui)) -> Vec<Node> {
+    pub(crate) fn inside(&mut self, group: u64, content: impl FnOnce(&mut Ui)) -> Vec<Node> {
         let outer = (core::mem::replace(&mut self.group, group), core::mem::take(&mut self.counts));
         let siblings = core::mem::take(&mut self.children);
         content(self);
@@ -56,7 +63,7 @@ impl<'a> Ui<'a> {
         let place = self.place(Location::caller());
         self.remember_at(place, init)
     }
-    fn remember_at<T: 'static>(&mut self, place: u64, init: impl FnOnce() -> T) -> State<T> {
+    pub(crate) fn remember_at<T: 'static>(&mut self, place: u64, init: impl FnOnce() -> T) -> State<T> {
         if let Some(id) = self.memory.visit(place) {
             return State::from_id(id);
         }
@@ -65,6 +72,71 @@ impl<'a> Ui<'a> {
         self.memory.insert(place, state.id());
         state
     }
+    /// State like `remember`, which also survives a hot reload. It is known by
+    /// its name, not by its place in the code, so it stays when the code is
+    /// edited. Uses of one name in the same `key` share the value.
+    pub fn saved<T: Saved + 'static>(&mut self, name: &str, init: impl FnOnce() -> T) -> State<T> {
+        let place = hash(hash(self.scope, b"saved"), name.as_bytes());
+        let restored = self.memory.restored.remove(&place);
+        let state = self.remember_at(place, || restored.and_then(|b| T::load(&mut &b[..])).unwrap_or_else(init));
+        self.memory.saved.insert(place, |id, out| State::<T>::from_id(id).with(|v| v.save(out)));
+        state
+    }
+
+    // --- Appearance and animation
+
+    /// The colors in use
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+    /// Use other colors. Call it before composing the rest.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+    /// Milliseconds since some fixed moment. Using it makes the window compose
+    /// and draw again for the next frame: the base for custom animations.
+    pub fn frame_ms(&mut self) -> u64 {
+        self.animating = true;
+        self.now
+    }
+    /// A value that moves smoothly to `target` over `ms` whenever it changes.
+    #[track_caller]
+    pub fn animate(&mut self, target: i32, ms: u64) -> i32 {
+        self.animate_with(target, ms, crate::easing::EASE_IN_OUT)
+    }
+    /// Like `animate`, with a curve of your own; see `easing`.
+    #[track_caller]
+    pub fn animate_with(&mut self, target: i32, ms: u64, curve: crate::Easing) -> i32 {
+        let place = self.place(Location::caller());
+        let now = self.now;
+        // (from, to, start)
+        let state = self.remember_at(place, || (target, target, now));
+        let (from, to, start) = state.get();
+        let at = |t: u64| {
+            let done = if t >= ms { 1000 } else { (t * 1000 / ms) as i32 };
+            from + ((to - from) as i64 * curve(done) as i64 / 1000) as i32
+        };
+        let value = if from == to { to } else { at(now - start) };
+        if to != target {
+            state.update_silently(|s| *s = (value, target, now));
+            self.animating = true;
+        } else if from != to {
+            if now - start >= ms {
+                state.update_silently(|s| s.0 = to);
+                return to;
+            }
+            self.animating = true;
+        }
+        value
+    }
+    /// An element that you draw yourself, pixel by pixel. It is as wide as it
+    /// can be; give it a height.
+    #[track_caller]
+    pub fn canvas(&mut self, modifier: Modifier, paint: impl Fn(&mut Canvas, Rect) + 'static) {
+        let key = self.place(Location::caller());
+        self.add(key, modifier, Kind::Canvas(Rc::new(paint)), Vec::new());
+    }
+
     /// Give the state inside `content` the identity of `key`, such as the id of
     /// a list item, rather than that of its position.
     #[track_caller]
@@ -73,7 +145,10 @@ impl<'a> Ui<'a> {
         let text = alloc::format!("{key}");
         let mut h = hash(self.group, text.as_bytes());
         h = hash(h, &[at.line().to_le_bytes(), at.column().to_le_bytes()].concat());
+        let scope = self.scope;
+        self.scope = hash(scope, text.as_bytes());
         let mut children = self.inside(h, content);
+        self.scope = scope;
         self.children.append(&mut children);
     }
     /// Run `effect` after the first composition, and again whenever `key` is
@@ -96,7 +171,7 @@ impl<'a> Ui<'a> {
 
     // --- Layout
 
-    fn add(&mut self, key: u64, modifier: Modifier, kind: Kind, children: Vec<Node>) {
+    pub(crate) fn add(&mut self, key: u64, modifier: Modifier, kind: Kind, children: Vec<Node>) {
         self.children.push(Node::new(key, modifier, kind, children));
     }
     /// Children from top to bottom
@@ -137,7 +212,7 @@ impl<'a> Ui<'a> {
     #[track_caller]
     pub fn divider(&mut self) {
         let key = self.place(Location::caller());
-        self.add(key, Modifier::new().fill_width().height(1).background(theme::LINE), Kind::Stack, Vec::new());
+        self.add(key, Modifier::new().fill_width().height(1).background(self.theme.outline_variant), Kind::Stack, Vec::new());
     }
 
     // --- Elements
@@ -156,38 +231,42 @@ impl<'a> Ui<'a> {
         self.add(key, modifier, Kind::Text(text.into()), Vec::new());
     }
     #[track_caller]
-    fn label_box(&mut self, modifier: Modifier, ink: u32, label: String) {
+    pub(crate) fn label_box(&mut self, modifier: Modifier, ink: u32, label: String) {
         let key = self.place(Location::caller());
         let children = self.inside(key, |ui| ui.text_with(Modifier::new().color(ink), label));
-        let modifier = modifier.padding_xy(14, 6).align(Align::Center).arrange(Arrange::Center);
+        let modifier = modifier.radius(self.theme.radius).padding_xy(14, 6).align(Align::Center).arrange(Arrange::Center);
         self.add(key, modifier, Kind::Row, children);
     }
     /// The main action
     #[track_caller]
     pub fn button(&mut self, label: impl Into<String>, on_click: impl Fn() + 'static) {
-        self.label_box(Modifier::new().background(theme::ACCENT).on_click(on_click), theme::ON_ACCENT, label.into());
+        let t = self.theme;
+        self.label_box(Modifier::new().background(t.primary).on_click(on_click), t.on_primary, label.into());
     }
     /// A less prominent action
     #[track_caller]
     pub fn outlined_button(&mut self, label: impl Into<String>, on_click: impl Fn() + 'static) {
-        let m = Modifier::new().background(theme::PANEL).border(theme::LINE).on_click(on_click);
-        self.label_box(m, theme::INK, label.into());
+        let t = self.theme;
+        let m = Modifier::new().background(t.surface_container).border(t.outline).on_click(on_click);
+        self.label_box(m, t.on_surface, label.into());
     }
     /// A button that cannot be used now
     #[track_caller]
     pub fn disabled_button(&mut self, label: impl Into<String>) {
-        self.label_box(Modifier::new().background(theme::PANEL), theme::FAINT, label.into());
+        let t = self.theme;
+        self.label_box(Modifier::new().background(t.surface_container), t.on_surface_variant, label.into());
     }
     /// The caller owns the value: `on_change` receives the wish to change it.
     #[track_caller]
     pub fn checkbox(&mut self, label: impl Into<String>, checked: bool, on_change: impl Fn(bool) + 'static) {
         let key = self.place(Location::caller());
         let children = self.inside(key, |ui| {
-            let (back, edge) = if checked { (theme::ACCENT, theme::ACCENT) } else { (theme::FIELD, theme::FAINT) };
-            let square = Modifier::new().size(16, 16).background(back).border(edge);
+            let t = ui.theme;
+            let (back, edge) = if checked { (t.primary, t.primary) } else { (t.field, t.on_surface_variant) };
+            let square = Modifier::new().size(16, 16).background(back).border(edge).radius(t.radius / 4);
             ui.stack(square.align(Align::Center).arrange(Arrange::Center), |ui| {
                 if checked {
-                    ui.stack(Modifier::new().size(8, 8).background(theme::ON_ACCENT), |_| {});
+                    ui.stack(Modifier::new().size(8, 8).background(t.on_primary).radius(t.radius / 8), |_| {});
                 }
             });
             ui.text(label);
@@ -217,8 +296,11 @@ impl<'a> Ui<'a> {
         if m.padding == [0; 4] {
             m = m.padding_xy(8, 6);
         }
-        m.background.get_or_insert(theme::FIELD);
-        m.border.get_or_insert(theme::LINE);
+        m.background.get_or_insert(self.theme.field);
+        m.border.get_or_insert(self.theme.outline);
+        if m.radius == 0 {
+            m.radius = self.theme.radius / 2;
+        }
         let field = Field { value: value.into(), hint: hint.into(), on_change, on_submit };
         self.add(key, m, Kind::Field(field), Vec::new());
     }
@@ -226,7 +308,7 @@ impl<'a> Ui<'a> {
     #[track_caller]
     pub fn progress(&mut self, part: u32, whole: u32) {
         let key = self.place(Location::caller());
-        let m = Modifier::new().fill_width().height(10).border(theme::LINE);
+        let m = Modifier::new().fill_width().height(10).border(self.theme.outline).radius(self.theme.radius / 2);
         self.add(key, m, Kind::Progress(part.min(whole), whole.max(1)), Vec::new());
     }
 }

@@ -2,6 +2,8 @@
 use crate::state::Handler;
 use alloc::rc::Rc;
 
+pub(crate) type Pointer = Rc<dyn Fn(i32, i32, i32, i32)>;
+
 /// Position across the direction of a column or row
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Align {
@@ -39,6 +41,13 @@ pub struct Modifier {
     pub(crate) scale: i32,
     pub(crate) strike: bool,
     pub(crate) on_click: Option<Handler>,
+    pub(crate) radius: i32,
+    pub(crate) elevation: i32,
+    pub(crate) offset: (i32, i32),
+    pub(crate) on_pointer: Option<Pointer>,
+    pub(crate) on_key: Option<Rc<dyn Fn(u16)>>,
+    /// Takes all input away from what is behind it
+    pub(crate) modal: bool,
 }
 
 impl Modifier {
@@ -114,6 +123,32 @@ impl Modifier {
     /// Cross text out
     pub fn strike(mut self, on: bool) -> Self {
         self.strike = on;
+        self
+    }
+    /// Round the corners of the background and border.
+    pub fn radius(mut self, r: i32) -> Self {
+        self.radius = r;
+        self
+    }
+    /// Cast a shadow, as if this high above what is behind.
+    pub fn elevation(mut self, height: i32) -> Self {
+        self.elevation = height.clamp(0, 12);
+        self
+    }
+    /// Draw away from the place that layout gives, without moving neighbors.
+    pub fn offset(mut self, x: i32, y: i32) -> Self {
+        self.offset = (x, y);
+        self
+    }
+    /// Called while the mouse button is held on the element, with the position
+    /// in it and its size: (x, y, width, height).
+    pub fn on_pointer(mut self, f: impl Fn(i32, i32, i32, i32) + 'static) -> Self {
+        self.on_pointer = Some(Rc::new(f));
+        self
+    }
+    /// Called with the key code of keys pressed while it has the keyboard.
+    pub fn on_key(mut self, f: impl Fn(u16) + 'static) -> Self {
+        self.on_key = Some(Rc::new(f));
         self
     }
     /// Make the element react to clicks, and to Enter or Space when it has the

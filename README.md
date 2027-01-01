@@ -35,6 +35,7 @@ Tested with QEMU only.
 
     ./app.sh new meu-app       # creates apps/meu-app from a small example
     ./app.sh run meu-app       # a window on this computer
+    ./app.sh dev meu-app       # the same, reloaded whenever you save the code
     ./app.sh test meu-app
     ./app.sh package meu-app   # build/meu-app-0.1.0.cerne and build/meu-app.iso
 
@@ -79,8 +80,29 @@ fn content(ui: &mut Ui) {
 | a loop with `delay` | `ui.every(ms, \|\| ...)` |
 
 The same source runs on Cerne, Linux, Windows and macOS. There is no Android,
-iOS or web support, and no images, animations or themes to choose from.
-`apps/tarefas` is a complete example with saved data and a test.
+iOS or web support, and no images. Text is set in JetBrains Mono, smoothed, in
+multiples of one size. On macOS the window is drawn at twice the density;
+`SEIVA_SCALE` overrides that. `apps/tarefas` is a complete example with saved data and a
+test; `apps/vitrine` shows everything below.
+
+**Components**, besides those above: buttons (`tonal_button`, `text_button`,
+`fab`), `chip`, `switch`, `radio`, `slider`, `progress`, `spinner`, `card`,
+`grid`, `list_item`, `top_bar`, `tabs`, `nav_bar`, `dialog`, `snackbar`.
+
+**Looks.** `ui.set_theme` takes `Theme::LIGHT` or `Theme::DARK` (Material
+Design 3), `Theme::CERNE` (the default, like the desktop) or one of your own.
+`Modifier` has `radius`, `elevation` and `offset`, and `ui.canvas` hands you
+the pixels of an element.
+
+**Animation.** `ui.animate(target, ms)` moves a value smoothly, `animate_with`
+takes a curve from `easing` or your own, and `ui.frame_ms()` redraws at about
+60 frames a second for anything else. Drawing is in software.
+
+**Hot reload.** With `./app.sh dev`, on Linux or macOS, the window stays open
+while the application behind it is rebuilt and replaced. State declared with
+`ui.saved("name", ...)` is carried over, as long as its name and type stay the
+same; other state, such as that of `remember`, the keyboard focus and scroll
+positions, starts again. There is no hot reload on Cerne itself.
 
 ## Structure
 
@@ -169,5 +191,6 @@ A disk is formatted only if it begins with the marker `CERNEFMT`, which
 
 The initial version was written with AI (Claude, by Anthropic) at the request of
 Eric Freitas Sampaio. Released under the [MIT license](LICENSE),
-except for the font in `font/`, which is Spleen by Frederic Cambus
-([BSD-2-Clause](font/LICENSE-spleen)).
+except for the fonts in `font/`: Spleen by Frederic Cambus
+([BSD-2-Clause](font/LICENSE-spleen)) and, for Seiva, JetBrains Mono
+([OFL](font/LICENSE-jetbrains-mono)), made into bitmaps by `tools/font.py`.

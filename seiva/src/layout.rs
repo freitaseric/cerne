@@ -1,6 +1,6 @@
 //! Elements, and how they are measured, placed and drawn.
 use crate::state::{Handler, State};
-use crate::{theme, Align, Arrange, Modifier};
+use crate::{Align, Arrange, Modifier, Theme};
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
 use canvas::{rect, Canvas, Rect, CH, CW};
 
@@ -19,6 +19,7 @@ pub(crate) enum Kind {
     Text(String),
     Field(Field),
     Progress(u32, u32),
+    Canvas(Rc<dyn Fn(&mut Canvas, Rect)>),
 }
 
 pub(crate) struct Node {
@@ -29,6 +30,8 @@ pub(crate) struct Node {
     pub rect: Rect,
     /// What can be seen of it
     pub visible: Rect,
+    /// What of the surroundings may be drawn on, for shadows
+    clip: Rect,
     lines: Vec<String>,
     /// Of a scrolling column: height of everything in it
     content_h: i32,
@@ -50,13 +53,18 @@ pub(crate) struct Focus {
 impl Node {
     pub fn new(key: u64, modifier: Modifier, kind: Kind, children: Vec<Node>) -> Self {
         let none = Rect::default();
-        Self { key, modifier, kind, children, rect: none, visible: none, lines: Vec::new(), content_h: 0 }
+        Self { key, modifier, kind, children, rect: none, visible: none, clip: none, lines: Vec::new(), content_h: 0 }
     }
     fn scale(&self) -> i32 {
         self.modifier.scale.max(1)
     }
     pub fn is_focusable(&self) -> bool {
-        self.modifier.on_click.is_some() || matches!(self.kind, Kind::Field(_))
+        let m = &self.modifier;
+        m.on_click.is_some() || m.on_pointer.is_some() || m.on_key.is_some() || matches!(self.kind, Kind::Field(_))
+    }
+
+    pub fn takes_keys(&self) -> bool {
+        self.modifier.on_click.is_some() || self.modifier.on_key.is_some() || matches!(self.kind, Kind::Field(_))
     }
 
     /// Decide on a size within `max`. `exact` overrides the element's wishes.
@@ -75,7 +83,7 @@ impl Node {
                 (longest * cell.0, self.lines.len() as i32 * cell.1)
             }
             Kind::Field(_) => (160.min(inner.0), CH),
-            Kind::Progress(..) => (inner.0, 0),
+            Kind::Progress(..) | Kind::Canvas(_) => (inner.0, 0),
             Kind::Stack => {
                 self.children.iter_mut().for_each(|c| c.measure(inner, (None, None)));
                 let size = |f: fn(&Rect) -> i32| self.children.iter().map(|c| f(&c.rect)).max().unwrap_or(0);
@@ -129,7 +137,9 @@ impl Node {
     }
 
     fn place(&mut self, x: i32, y: i32, clip: Rect) {
+        let (x, y) = (x + self.modifier.offset.0, y + self.modifier.offset.1);
         (self.rect.x, self.rect.y) = (x, y);
+        self.clip = clip;
         self.visible = self.rect.intersect(clip);
         let [l, t, r, b] = self.modifier.padding;
         let inner = rect(x + l, y + t, (self.rect.w - l - r).max(0), (self.rect.h - t - b).max(0));
@@ -188,29 +198,41 @@ impl Node {
         self.place(0, 0, rect(0, 0, w, h));
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, focus: &Focus) {
+    pub fn draw(&self, canvas: &mut Canvas, focus: &Focus, theme: &Theme) {
         if self.visible.is_empty() {
             return;
         }
         let m = &self.modifier;
         let focused = focus.key == Some(self.key);
+        if m.elevation > 0 {
+            let c = &mut canvas.clipped(self.clip);
+            let below = rect(self.rect.x, self.rect.y + (m.elevation + 1) / 2, self.rect.w, self.rect.h);
+            for i in 0..m.elevation {
+                c.round(below.grow(i), m.radius + i, 0, 48 / (m.elevation as u32 + 1), None);
+            }
+        }
         {
             let c = &mut canvas.clipped(self.visible);
             if let Some(color) = m.background {
                 let down = focus.pressed == Some(self.key) && !matches!(self.kind, Kind::Field(_));
-                c.fill(self.rect, if down { darker(color) } else { color });
+                let color = if down { darker(color) } else { color };
+                if m.radius > 0 {
+                    c.round(self.rect, m.radius, color, 255, None);
+                } else {
+                    c.fill(self.rect, color);
+                }
             }
             if let Some(color) = m.border {
-                c.frame(self.rect, color);
+                outline(c, self.rect, m.radius, color);
             }
             let [l, t, r, b] = m.padding;
             let inner = rect(self.rect.x + l, self.rect.y + t, self.rect.w - l - r, self.rect.h - t - b);
             match &self.kind {
                 Kind::Text(_) => {
-                    let (scale, color) = (self.scale(), m.color.unwrap_or(theme::INK));
+                    let (scale, color) = (self.scale(), m.color.unwrap_or(theme.on_surface));
                     for (i, line) in self.lines.iter().enumerate() {
                         let y = inner.y + i as i32 * CH * scale;
-                        let end = c.text_scaled(inner.x, y, line, color, scale);
+                        let end = c.smooth_text(inner.x, y, line, color, scale);
                         if m.strike {
                             c.fill(rect(inner.x, y + CH * scale / 2, end - inner.x, scale), color);
                         }
@@ -222,33 +244,35 @@ impl Node {
                     let y = inner.y + (inner.h - CH) / 2;
                     let c = &mut c.clipped(rect(inner.x - 1, self.rect.y, inner.w + 2, self.rect.h));
                     if f.value.is_empty() {
-                        c.text(inner.x, y, &f.hint, theme::FAINT);
+                        c.smooth_text(inner.x, y, &f.hint, theme.on_surface_variant, 1);
                     } else {
                         let shown: String = f.value.chars().skip(first).take(columns + 1).collect();
-                        c.text(inner.x, y, &shown, m.color.unwrap_or(theme::INK));
+                        c.smooth_text(inner.x, y, &shown, m.color.unwrap_or(theme.on_surface), 1);
                     }
                     if focused {
                         let x = inner.x + (focus.cursor - first) as i32 * CW;
-                        c.fill(rect(x - 1, y, 1, CH), theme::ACCENT);
+                        c.fill(rect(x - 1, y, 1, CH), theme.primary);
                     }
                 }
                 Kind::Progress(part, whole) => {
                     let w = (inner.w - 2) as i64 * *part as i64 / *whole as i64;
-                    c.fill(rect(inner.x + 1, inner.y + 1, w as i32, inner.h - 2), theme::ACCENT);
+                    c.round(rect(inner.x + 1, inner.y + 1, w as i32, inner.h - 2), m.radius, theme.primary, 255, None);
                 }
+                Kind::Canvas(paint) => paint(&mut c.clipped(inner), inner),
                 _ => {}
             }
         }
-        self.children.iter().for_each(|child| child.draw(canvas, focus));
+        self.children.iter().for_each(|child| child.draw(canvas, focus, theme));
         let c = &mut canvas.clipped(self.visible);
         if let (Kind::Scroll(offset), true) = (&self.kind, self.content_h > self.rect.h) {
             let (view, all) = (self.rect.h, self.content_h);
             let size = (view * view / all).max(16);
             let y = offset.get() * (view - size) / (all - view).max(1);
-            c.fill(rect(self.rect.x + self.rect.w - 4, self.rect.y + y.min(view - size), 3, size), theme::LINE);
+            c.fill(rect(self.rect.x + self.rect.w - 4, self.rect.y + y.min(view - size), 3, size), theme.outline_variant);
         }
         if focused {
-            c.frame(self.rect, if m.background == Some(theme::ACCENT) { theme::INK } else { theme::ACCENT });
+            let ring = if m.background == Some(theme.primary) { theme.on_surface } else { theme.primary };
+            outline(c, self.rect, m.radius, ring);
         }
     }
 
@@ -265,6 +289,16 @@ impl Node {
         }
         self.children.iter().find_map(|c| c.find(key))
     }
+    /// The element that input is limited to: the last modal one, or all
+    pub fn top(&self) -> &Node {
+        let mut top = self;
+        self.visit(&mut |n| {
+            if n.modifier.modal {
+                top = n;
+            }
+        });
+        top
+    }
     /// Every element, in reading order
     pub fn visit<'a>(&'a self, f: &mut dyn FnMut(&'a Node)) {
         f(self);
@@ -277,6 +311,14 @@ impl Node {
         let first = first_visible(focus.key == Some(self.key), focus.cursor, (inner_w / CW).max(1) as usize);
         let column = (x - self.rect.x - self.modifier.padding[0] + CW / 2).max(0) / CW;
         (first + column as usize).min(f.value.chars().count())
+    }
+}
+
+fn outline(c: &mut Canvas, r: Rect, radius: i32, color: u32) {
+    if radius > 0 {
+        c.round(r, radius, color, 255, Some(1));
+    } else {
+        c.frame(r, color);
     }
 }
 

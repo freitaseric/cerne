@@ -83,26 +83,42 @@ impl Rect {
 /// Something to draw on. Nothing outside `clip` changes.
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
+    /// Pixels in a row
     w: i32,
+    /// Pixels to each unit of the coordinates, in both directions
+    scale: i32,
     pub clip: Rect,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(pixels: &'a mut [u32], w: i32, h: i32) -> Self {
-        assert!(pixels.len() >= (w * h) as usize);
-        Self { pixels, w, clip: rect(0, 0, w, h) }
+        Self::scaled(pixels, w, h, 1)
+    }
+    /// For dense screens: coordinates go to `w` x `h`, and `pixels` has
+    /// `scale` times as many in each direction, for smooth curves and text.
+    pub fn scaled(pixels: &'a mut [u32], w: i32, h: i32, scale: i32) -> Self {
+        assert!(pixels.len() >= (w * h * scale * scale) as usize);
+        Self { pixels, w: w * scale, scale, clip: rect(0, 0, w, h) }
+    }
+    pub fn scale(&self) -> i32 {
+        self.scale
+    }
+    /// From coordinates to pixels
+    fn physical(&self, r: Rect) -> Rect {
+        let s = self.scale;
+        rect(r.x * s, r.y * s, r.w * s, r.h * s)
     }
     /// Limit drawing further, never beyond the canvas.
     pub fn clipped(&mut self, r: Rect) -> Canvas<'_> {
         let clip = self.clip.intersect(r);
-        Canvas { pixels: self.pixels, w: self.w, clip }
+        Canvas { pixels: self.pixels, w: self.w, scale: self.scale, clip }
     }
     fn row(&mut self, y: i32, x: i32, w: i32) -> &mut [u32] {
         let at = (y * self.w + x) as usize;
         &mut self.pixels[at..at + w as usize]
     }
     pub fn fill(&mut self, r: Rect, color: u32) {
-        let r = r.intersect(self.clip);
+        let r = self.physical(r.intersect(self.clip));
         for y in r.y..r.y + r.h {
             self.row(y, r.x, r.w).fill(color);
         }
@@ -113,7 +129,32 @@ impl<'a> Canvas<'a> {
         self.fill(rect(r.x, r.y, 1, r.h), color);
         self.fill(rect(r.x + r.w - 1, r.y, 1, r.h), color);
     }
+    /// A rectangle with rounded corners and smooth edges. `alpha` is 0 to 255.
+    /// With `border`, only a ring of that width is drawn.
+    pub fn round(&mut self, r: Rect, radius: i32, color: u32, alpha: u32, border: Option<i32>) {
+        let radius = radius.min(r.w / 2).min(r.h / 2).max(0) * self.scale;
+        let border = border.map(|b| b * self.scale);
+        let r = self.physical(r);
+        let inner = border.map(|b| (Rect { x: r.x + b, y: r.y + b, w: r.w - 2 * b, h: r.h - 2 * b }, (radius - b).max(0)));
+        let seen = r.intersect(self.physical(self.clip));
+        for y in seen.y..seen.y + seen.h {
+            for x in seen.x..seen.x + seen.w {
+                let mut cover = coverage(r, radius, x, y);
+                if let Some((hole, radius)) = inner {
+                    cover = cover.saturating_sub(coverage(hole, radius, x, y));
+                }
+                if cover > 0 {
+                    let at = (y * self.w + x) as usize;
+                    self.pixels[at] = mix(self.pixels[at], color, alpha * cover / 16);
+                }
+            }
+        }
+    }
     pub fn glyph(&mut self, x: i32, y: i32, c: char, color: u32) {
+        if self.scale > 1 {
+            self.text_scaled(x, y, c.encode_utf8(&mut [0; 4]), color, 1);
+            return;
+        }
         let clip = self.clip;
         for (dy, bits) in font::glyph(c).iter().enumerate() {
             for dx in 0..CW {
@@ -135,6 +176,31 @@ impl<'a> Canvas<'a> {
         }
         x
     }
+    /// Like `text_scaled`, in the smooth font. Characters take the same room.
+    pub fn smooth_text(&mut self, mut x: i32, y: i32, text: &str, color: u32, size: i32) -> i32 {
+        // The largest drawing of the font that fits a whole number of times
+        let cell = size * self.scale;
+        let drawn = [4, 2, 1].into_iter().find(|d| cell % d == 0).unwrap_or(1);
+        let (width, times) = (CW * drawn, cell / drawn);
+        let clip = self.physical(self.clip);
+        for c in text.chars() {
+            let glyph = font::smooth(c, width as usize);
+            let (left, top) = (x * self.scale, y * self.scale);
+            let seen = rect(left, top, width * times, 2 * width * times).intersect(clip);
+            for py in seen.y..seen.y + seen.h {
+                for px in seen.x..seen.x + seen.w {
+                    let i = ((py - top) / times * width + (px - left) / times) as usize;
+                    let cover = glyph[i / 2] >> (4 - i % 2 * 4) & 15;
+                    if cover > 0 {
+                        let at = (py * self.w + px) as usize;
+                        self.pixels[at] = mix(self.pixels[at], color, cover as u32 * 17);
+                    }
+                }
+            }
+            x += CW * size;
+        }
+        x
+    }
     /// Returns where the text ends.
     pub fn text(&mut self, mut x: i32, y: i32, text: &str, color: u32) -> i32 {
         for c in text.chars() {
@@ -143,11 +209,12 @@ impl<'a> Canvas<'a> {
         }
         x
     }
-    /// Copy a picture of `w` pixels per row.
+    /// Copy a picture that has `at.w * scale()` pixels per row.
     /// # Safety
-    /// `from` must be readable for `w * h` pixels.
+    /// `from` must be readable for `at.w * at.h * scale() * scale()` pixels.
     pub unsafe fn copy(&mut self, at: Rect, from: *const u32) {
-        let r = at.intersect(self.clip);
+        let r = self.physical(at.intersect(self.clip));
+        let at = self.physical(at);
         for y in r.y..r.y + r.h {
             let src = from.add(((y - at.y) * at.w + r.x - at.x) as usize);
             // Another process may be writing these pixels right now; a torn
@@ -161,4 +228,40 @@ impl<'a> Canvas<'a> {
         let w = label.chars().count() as i32 * CW;
         self.text(r.x + (r.w - w) / 2, r.y + (r.h - CH) / 2, label, color::INK);
     }
+}
+
+/// How much of a pixel is inside a rounded rectangle, from 0 to 16.
+fn coverage(r: Rect, radius: i32, x: i32, y: i32) -> u32 {
+    if !r.contains(x, y) {
+        return 0;
+    }
+    // Distances in eighths of a pixel, from the center of the corner's circle
+    let from_center = |at: i32, from: i32, length: i32| {
+        let p = (at - from) * 8;
+        let (low, high) = (radius * 8, (length - radius) * 8);
+        if p < low { Some(low - p) } else if p >= high { Some(p - high) } else { None }
+    };
+    if from_center(x, r.x, r.w).is_none() || from_center(y, r.y, r.h).is_none() {
+        return 16;
+    }
+    let mut inside = 0;
+    for i in 0..4 {
+        for j in 0..4 {
+            let (sx, sy) = (x * 8 + 2 * i + 1 - r.x * 8, y * 8 + 2 * j + 1 - r.y * 8);
+            let dx = (radius * 8 - sx).max(sx - (r.w - radius) * 8).max(0) as i64;
+            let dy = (radius * 8 - sy).max(sy - (r.h - radius) * 8).max(0) as i64;
+            inside += (dx * dx + dy * dy <= (radius as i64 * 8).pow(2)) as u32;
+        }
+    }
+    inside
+}
+
+/// The color `alpha` / 255 of the way from `a` to `b`
+pub fn mix(a: u32, b: u32, alpha: u32) -> u32 {
+    let alpha = alpha.min(255);
+    let channel = |shift: u32| {
+        let (a, b) = (a >> shift & 0xFF, b >> shift & 0xFF);
+        (a * (255 - alpha) + b * alpha + 127) / 255 << shift
+    };
+    channel(16) | channel(8) | channel(0)
 }

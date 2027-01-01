@@ -26,12 +26,16 @@
 #[doc(hidden)]
 pub extern crate alloc;
 
+pub mod easing;
 mod layout;
+mod material;
 mod modifier;
 mod platform;
 mod runtime;
+mod saved;
 mod state;
 pub mod storage;
+mod theming;
 mod ui;
 
 pub use modifier::{Align, Arrange, Modifier};
@@ -46,9 +50,13 @@ pub use runtime::{Content, TestWindow};
 pub use platform::set_argument;
 pub use platform::{argument, quit};
 pub use state::State;
+pub use saved::Saved;
+pub use theming::Theme;
+pub use easing::Easing;
+pub use canvas::{mix, rect, Canvas, Rect};
 pub use ui::Ui;
 
-/// Colors of the default theme
+/// Colors of the default theme. To follow the theme in use, see `Ui::theme`.
 pub mod theme {
     pub use canvas::color::{ACCENT, DANGER, FAINT, INK, LINE, PANEL, PAPER, SELECTED};
     pub const ON_ACCENT: u32 = 0xFFFFFF;
@@ -56,7 +64,8 @@ pub mod theme {
 }
 
 pub mod prelude {
-    pub use crate::{storage, theme, Align, Arrange, Modifier, State, Ui};
+    pub use crate::{easing, storage, theme, Align, Arrange, Modifier, Saved, State, Theme, Ui};
+    pub use crate::{mix, rect, Canvas, Rect};
     pub use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
     extern crate alloc;
 }
