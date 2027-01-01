@@ -3,7 +3,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
-use user::ui::{color, key, rect, Event, Window, CH, CW};
+use user::ui::{color, key, rect, text_width, Event, Window, CH};
 use user::*;
 
 entry!(main);
@@ -131,7 +131,7 @@ impl Files {
                 c.text(x, y + 2, "/", ink);
             } else {
                 let size = format!("{size}");
-                c.text(W - 10 - size.len() as i32 * CW, y + 2, &size, color::FAINT);
+                c.text(W - 10 - text_width(&size), y + 2, &size, color::FAINT);
             }
         }
         if self.entries.is_empty() {
