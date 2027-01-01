@@ -11,7 +11,7 @@ cat <file>        print a file (try /sys/tasks, /sys/memory, /sys/devices)
 write <file> <text>
 rm <path>         remove a file or an empty directory
 mkdir <dir>
-kill <pid>        end a process; drivers are restarted
+kill <pid|name>   end a process; drivers are restarted
 <program> [args]  run a program from /bin; end with & to not wait for it
 clear             empty the screen
 exit              leave the shell";
@@ -46,13 +46,20 @@ fn main(_: &str) -> i64 {
             "write" => write_file(rest),
             "rm" => unlink(rest),
             "mkdir" => mkdir(rest),
-            "kill" => rest.parse().map_err(|_| Errno::Invalid).and_then(kill),
+            "kill" => rest.parse().or_else(|_| find(rest)).and_then(kill),
             _ => run(command, rest),
         };
         if let Err(e) = result {
             println!("{command}: {e:?}");
         }
     }
+}
+
+/// The newest process with this name
+fn find(name: &str) -> Result<u64> {
+    let tasks = read_text("/sys/tasks")?;
+    let mut rows = tasks.lines().rev().filter(|l| l.split_whitespace().last() == Some(name));
+    rows.find_map(|l| l.split_whitespace().next()?.parse().ok()).ok_or(Errno::NotFound)
 }
 
 /// The console delivers raw keys, so echo and backspace are handled here.

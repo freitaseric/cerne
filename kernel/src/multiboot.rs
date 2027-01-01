@@ -4,7 +4,7 @@ use crate::display::Framebuffer;
 use crate::mm::{phys_to_ptr, MAX_PHYS};
 use abi::DisplayInfo;
 
-const MAX_MODULES: usize = 16;
+pub const MAX_MODULES: usize = 64;
 const MAX_REGIONS: usize = 32;
 
 #[derive(Clone, Copy)]

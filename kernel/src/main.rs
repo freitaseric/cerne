@@ -57,7 +57,7 @@ fn init_memory(boot: &BootInfo) {
     }
     // Everything below the end of the kernel, including the BIOS area, plus
     // the programs that the boot loader put into memory.
-    let mut reserved = [(0, 0); 17];
+    let mut reserved = [(0, 0); multiboot::MAX_MODULES + 1];
     reserved[0] = (0, &raw const __bss_end_phys as u64);
     for (r, m) in reserved[1..].iter_mut().zip(&boot.modules[..boot.module_count]) {
         *r = (m.0, m.1);

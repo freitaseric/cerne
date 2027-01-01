@@ -1,5 +1,16 @@
-"""Control a QEMU machine: keys, mouse, screenshots and the serial log."""
-import json, os, select, socket, subprocess, tempfile, time
+"""Control a QEMU machine: keys, mouse, screenshots and the serial log.
+
+With `trace` on its command line, which Machine adds, the desktop describes what
+it shows in the log. So tests refer to windows and buttons by name."""
+import atexit, json, os, re, select, signal, subprocess, tempfile, time
+
+
+def too_long(*_):
+    raise AssertionError("the test took too long")
+
+
+signal.signal(signal.SIGALRM, too_long)
+signal.alarm(int(os.environ.get("TEST_SECONDS", 300)))
 
 # Brazilian ABNT2 layout: character -> QEMU key names
 PLAIN = {" ": "spc", "\t": "tab", "\n": "ret", "-": "minus", "=": "equal", ",": "comma", ".": "dot", ";": "slash",
@@ -10,30 +21,49 @@ ACCENT = {"á": ("bracket_left", "a"), "é": ("bracket_left", "e"), "í": ("brac
           "ó": ("bracket_left", "o"), "ã": ("apostrophe", "a"), "õ": ("apostrophe", "o")}
 
 
+GREEN = "1f6f5c"  # title bar of the window that has the keyboard
+
+
+class Window:
+    """The program's part of a window, without title bar"""
+    def __init__(self, x, y, w, h, title):
+        self.x, self.y, self.w, self.h, self.title = int(x), int(y), int(w), int(h), title
+
+    def at(self, x, y):
+        """A position on the screen, from one inside the window"""
+        return self.x + x, self.y + y
+
+
 class Machine:
-    def __init__(self, disk, options):
-        folder = tempfile.mkdtemp()
-        self.socket, self.log = os.path.join(folder, "qmp"), b""
+    def __init__(self, disk, options, *extra):
+        # Named pipes rather than a socket, which some sandboxes forbid
+        self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
+        for end in ("in", "out"):
+            os.mkfifo(f"{self.pipe}.{end}")
         self.process = subprocess.Popen(
-            ["./run.sh", "_qemu", disk, options, "-display", "none", "-serial", "stdio",
-             "-qmp", f"unix:{self.socket},server=on,wait=off"],
+            ["./run.sh", "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
+             "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        while True:
-            try:
-                self.qmp = socket.socket(socket.AF_UNIX)
-                self.qmp.connect(self.socket)
-                break
-            except OSError:
-                assert self.process.poll() is None, "QEMU did not start"
-                time.sleep(0.05)
-        self.lines = self.qmp.makefile("r")
-        self.lines.readline()
+        atexit.register(self.process.kill)
+        # Opened for both directions, so that this does not wait for QEMU
+        self.qmp = os.open(f"{self.pipe}.in", os.O_RDWR)
+        self.answers, self.answer = os.open(f"{self.pipe}.out", os.O_RDWR), b""
+        self._line()
         self.command("qmp_capabilities")
 
+    def _line(self):
+        while b"\n" not in self.answer:
+            if select.select([self.answers], [], [], 0.1)[0]:
+                self.answer += os.read(self.answers, 65536)
+            else:
+                assert self.process.poll() is None, "QEMU is not running"
+        line, self.answer = self.answer.split(b"\n", 1)
+        return line
+
     def command(self, name, **arguments):
-        self.qmp.sendall(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
+        os.write(self.qmp, json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
         while True:
-            answer = json.loads(self.lines.readline())
+            answer = json.loads(self._line())
             if "event" not in answer:
                 assert "error" not in answer, answer
                 return answer["return"]
@@ -45,8 +75,78 @@ class Machine:
             ready, _, _ = select.select([self.process.stdout], [], [], max(0, end - time.time()))
             data = os.read(self.process.stdout.fileno(), 65536) if ready else b""
             if not data:
-                raise AssertionError(f"no {text!r} in the log:\n" + self.log.decode(errors="replace"))
+                raise AssertionError(f"no {text!r} in the log:\n" + self.recent())
             self.log += data
+
+    def recent(self):
+        """The end of the log, without what the desktop says about itself"""
+        return re.sub(r"scene:[^\n]*\n", "", self.log.decode(errors="replace"))[-2000:] + f"\n{self._scene()}"
+
+    def _scene(self):
+        """The desktop's latest description of itself: lists of fields"""
+        while select.select([self.process.stdout], [], [], 0)[0]:
+            data = os.read(self.process.stdout.fileno(), 65536)
+            if not data:
+                break
+            self.log += data
+        whole = re.findall(rb"scene:\t([^\r\n]*)\tend\r?\n", self.log[-65536:])
+        items = [item.split(" ", 5) for item in whole[-1].decode(errors="replace").split("\t")] if whole else []
+        return items if all(len(item) == 6 for item in items) else []
+
+    def windows(self):
+        """Bottom to top; the last one has the keyboard"""
+        return [Window(*item[1:]) for item in self._scene() if item[0] == "window"]
+
+    def until(self, condition, what, seconds=15):
+        """Wait for a condition and return its value."""
+        end = time.time() + seconds
+        while True:
+            value = condition()
+            if value:
+                return value
+            if time.time() > end or self.process.poll() is not None:
+                if self.process.poll() is None:
+                    self.screen("build/failure.ppm")
+                raise AssertionError(f"failed: {what}; see build/failure.ppm\n"
+                                     + self.recent())
+            time.sleep(0.05)
+
+    def top(self, title, seconds=15):
+        """Wait until the window with this title has the keyboard."""
+        def found():
+            all = self.windows()
+            return all and all[-1].title == title and all[-1]
+        return self.until(found, f"a window {title!r} on top", seconds)
+
+    def press(self, name, release=True):
+        """Click a button of the desktop, or an entry of its menu."""
+        def found():
+            return next((i for i in self._scene() if i[0] == "button" and i[5] == name), None)
+        _, x, y, w, h, _ = self.until(found, f"a button {name!r}")
+        self.move(int(x) + int(w) // 2, int(y) + int(h) // 2)
+        self.button(True)
+        if release:
+            self.button(False)
+            time.sleep(0.2)
+
+    def start(self, name, title=None):
+        """Start a program from the panel and wait for its window."""
+        self.press(name)
+        return self.top(title or name)
+
+    def close_all(self):
+        """Close every window."""
+        for _ in range(20):
+            left = len(self.windows())
+            if left == 0:
+                return
+            self.key("alt", "f4")
+            self.until(lambda: len(self.windows()) < left, "a window closes")
+
+    def shut_down(self):
+        self.press("Shut down")
+        self.press("Really?", release=False)  # the machine is gone before that
+        assert self.end() == 33, "shutting down"
 
     def serial(self, text):
         self.process.stdin.write(text.encode())
@@ -103,7 +203,7 @@ class Machine:
 
     def screen(self, path=None):
         """(width, pixels as RGB bytes)"""
-        path = path or self.socket + ".ppm"
+        path = path or self.pipe + ".ppm"
         self.command("screendump", filename=os.path.abspath(path))
         with open(path, "rb") as f:
             data = f.read()

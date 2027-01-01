@@ -11,13 +11,15 @@ English; `apps/` is in Portuguese.
 
 - `cargo build --release` builds the system for the bare-metal target, which
   `.cargo/config.toml` makes the default.
-- `./run.sh test` is the whole suite: about 6 minutes. It ends with
-  `all boots passed`. Run it before saying that a change works.
+- `./run.sh test` is the whole suite: 2 to 3 minutes, as its parts run
+  side by side. It ends with `all boots passed`. Run it before saying that a
+  change works. Details are in `build/test-<part>.log`.
 - Faster, while working:
   - library tests: `cargo test --lib --tests -p seiva -p package --target <host>`.
     Without `--target`, tests fail to build. `rustc -vV` shows the host.
-  - only the desktop or the installer: `./run.sh _desktop`, `./run.sh _install`.
-    They need a fresh `build/desktop.img` or package; see `test)` in run.sh.
+  - only the desktop or the installer: `./run.sh _desktop`, `./run.sh _install`
+    (after `./app.sh package tarefas`). One of `tests/features/`:
+    `./run.sh test <name>`.
 - `./run.sh` opens a window and `./run.sh shell` waits for input. Do not run
   these yourself; to look at the screen, use `tests/qemu.py`, which can type,
   click and take screenshots.
@@ -35,8 +37,10 @@ English; `apps/` is in Portuguese.
   safe to repeat.
 - A disk is formatted only if it is empty or carries the marker. Keep it so.
 - The kernel has no external crates. Only Seiva's PC window uses one.
-- Process numbers in `tests/desktop.py` and window positions in `tests/` depend
-  on the order in which things start.
+- Tests find windows, buttons and processes by name (`tests/qemu.py`). Do not
+  rely on positions or process numbers.
+- A new program is a folder in `system/` with the same name as its package. It
+  gets into `/bin` by itself.
 
 ## Git
 

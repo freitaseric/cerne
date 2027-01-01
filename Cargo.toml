@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["abi", "apps/*", "canvas", "font", "kernel", "package", "seiva", "system/*", "tools/*", "user"]
 # What a plain `cargo build` makes: the system itself
-default-members = ["kernel", "system/installer", "user"]
+default-members = ["kernel", "system/*", "user"]
 
 [workspace.package]
 version = "0.1.0"
