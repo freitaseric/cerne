@@ -6,8 +6,8 @@ for heartwood, or core. Rename it as you like.)
 
 ## Try it
 
-You need [rustup](https://rustup.rs) and QEMU (`qemu-system-x86`), on Linux or
-in WSL on Windows. The first build downloads the bare-metal Rust target.
+You need [rustup](https://rustup.rs) and QEMU (`qemu-system-x86`), on macOS,
+Linux, or in WSL on Windows. The first build downloads the bare-metal Rust target.
 
     ./run.sh         # the desktop, in a window
     ./run.sh shell   # only a shell, in your terminal. Ctrl-A X quits

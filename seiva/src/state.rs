@@ -13,6 +13,7 @@ pub(crate) struct Store {
     pub changed: Cell<bool>,
     /// The application's id, for `storage`
     pub app: Cell<&'static str>,
+    #[cfg(target_os = "none")]
     pub argument: RefCell<alloc::string::String>,
     /// The application wants to end.
     pub quit: Cell<bool>,
