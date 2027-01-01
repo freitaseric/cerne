@@ -212,7 +212,7 @@ impl Runtime {
             }
             Event::Key { code: key::TAB, mods, .. } => self.move_focus(mods & SHIFT != 0),
             Event::Key { code, ch, mods } => self.type_key(code, ch, mods),
-            Event::Focus(_) => {}
+            _ => {}
         }
         true
     }
