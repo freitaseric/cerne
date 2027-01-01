@@ -41,6 +41,10 @@ pub use platform::launch;
 #[doc(hidden)]
 pub use user;
 pub use runtime::{Content, TestWindow};
+#[cfg(target_os = "none")]
+#[doc(hidden)]
+pub use platform::set_argument;
+pub use platform::{argument, quit};
 pub use state::State;
 pub use ui::Ui;
 
@@ -64,7 +68,8 @@ macro_rules! app {
     (id: $id:expr, title: $title:expr, size: ($w:expr, $h:expr), content: $content:path $(,)?) => {
         #[cfg(target_os = "none")]
         #[no_mangle]
-        extern "C" fn _start(_args: *const u8, _len: usize) -> ! {
+        extern "C" fn _start(args: *const u8, len: usize) -> ! {
+            $crate::set_argument(unsafe { core::slice::from_raw_parts(args, len) });
             $crate::launch($id, $title, $w, $h, $content);
             $crate::user::exit(0)
         }

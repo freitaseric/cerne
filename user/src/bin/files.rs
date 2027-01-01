@@ -15,6 +15,9 @@ const HEAD: i32 = 28;
 const FOOT: i32 = 24;
 const DOUBLE_CLICK_MS: u64 = 500;
 const HELP: &str = "Enter open  Backspace up  Del delete  F5 reload";
+/// Not a real directory: the package on the disc in the CD drive
+const CD: &str = "/cdrom";
+const CD_HELP: &str = "Enter install  C copy to /disk  Backspace up";
 
 struct Files {
     dir: String,
@@ -28,8 +31,22 @@ struct Files {
 
 impl Files {
     fn load(&mut self) {
+        if self.dir == CD {
+            self.entries.clear();
+            self.status = CD_HELP.into();
+            match read_disc_package().and_then(|d| package::parse(&d).map(|p| (p.manifest.file_name(), d.len()))) {
+                Ok((name, size)) => self.entries.push((name, false, size as u64)),
+                Err(e) => self.status = e,
+            }
+            return self.select(0);
+        }
         match list_dir(&self.dir) {
-            Ok(e) => self.entries = e,
+            Ok(mut e) => {
+                if self.dir == "/" && disc_size() > 0 {
+                    e.insert(0, (CD[1..].into(), true, 0));
+                }
+                self.entries = e;
+            }
             Err(e) => {
                 self.entries.clear();
                 self.status = format!("Cannot read {}: {e:?}", self.dir);
@@ -59,11 +76,30 @@ impl Files {
         let path = self.path(name);
         if *is_dir {
             self.go(path);
-        } else if let Err(e) = spawn("/bin/editor", &path) {
-            self.status = format!("Cannot start the editor: {e:?}");
+        } else {
+            let program = if name.ends_with(package::EXTENSION) { "/bin/installer" } else { "/bin/editor" };
+            if let Err(e) = spawn(program, &path) {
+                self.status = format!("Cannot start {program}: {e:?}");
+            }
         }
     }
+    /// Keep the package from the disc as a file.
+    fn copy(&mut self) {
+        let Some((name, ..)) = self.entries.first().filter(|_| self.dir == CD) else { return };
+        let to = format!("/disk/{name}");
+        self.status = match read_disc_package().map(|d| write_file(&to, &d)) {
+            Ok(Ok(())) => format!("Copied to {to}"),
+            Ok(Err(e)) => {
+                let _ = unlink(&to);
+                format!("Cannot copy to {to}: {e:?}")
+            }
+            Err(e) => e,
+        };
+    }
     fn delete(&mut self) {
+        if self.dir == CD {
+            return;
+        }
         let Some((name, ..)) = self.entries.get(self.selected).cloned() else { return };
         if self.deleting.as_ref() != Some(&name) {
             self.status = format!("Press Del again to delete {name}");
@@ -126,6 +162,7 @@ fn main(args: &str) -> i64 {
         }
         match event {
             Event::Close => return 0,
+            Event::Focus(true) if f.dir == CD => {}
             Event::Focus(true) => f.load(), // others may have changed something
             Event::Wheel { by: n, .. } => {
                 let most = f.entries.len().saturating_sub(ROWS);
@@ -133,6 +170,7 @@ fn main(args: &str) -> i64 {
             }
             Event::Key { code, ch, .. } => match code {
                 _ if ch == Some('\n') => f.open(),
+                _ if ch == Some('c') => f.copy(),
                 0x3F => f.load(),
                 key::BACKSPACE => f.up(),
                 key::DELETE => f.delete(),

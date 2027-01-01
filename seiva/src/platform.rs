@@ -3,6 +3,23 @@ use crate::{runtime, storage, Content};
 use abi::gui::Event;
 use canvas::Canvas;
 
+/// What the program was started with, such as the file to open
+pub fn argument() -> alloc::string::String {
+    #[cfg(target_os = "none")]
+    return crate::state::store(|s| s.argument.borrow().clone());
+    #[cfg(not(target_os = "none"))]
+    return std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+}
+#[cfg(target_os = "none")]
+pub fn set_argument(raw: &[u8]) {
+    let text = core::str::from_utf8(raw).unwrap_or("").trim();
+    crate::state::store(|s| *s.argument.borrow_mut() = text.into());
+}
+/// Close the window once the current handler has finished.
+pub fn quit() {
+    crate::state::store(|s| s.quit.set(true));
+}
+
 pub(crate) trait Platform {
     fn size(&self) -> (i32, i32);
     fn canvas(&mut self) -> Canvas<'_>;

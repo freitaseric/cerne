@@ -13,6 +13,9 @@ pub(crate) struct Store {
     pub changed: Cell<bool>,
     /// The application's id, for `storage`
     pub app: Cell<&'static str>,
+    pub argument: RefCell<alloc::string::String>,
+    /// The application wants to end.
+    pub quit: Cell<bool>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -30,6 +33,8 @@ pub(crate) fn store<R>(f: impl FnOnce(&Store) -> R) -> R {
         next: Cell::new(0),
         changed: Cell::new(false),
         app: Cell::new(""),
+        argument: RefCell::new(alloc::string::String::new()),
+        quit: Cell::new(false),
     });
     f(&STORE.0)
 }

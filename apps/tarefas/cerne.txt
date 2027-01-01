@@ -2,4 +2,5 @@
 id = tarefas
 name = Tarefas
 version = 1.0.0
+publisher = Eric Freitas Sampaio
 summary = Lista de tarefas simples. Exemplo da biblioteca Seiva.

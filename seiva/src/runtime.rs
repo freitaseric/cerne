@@ -108,8 +108,8 @@ impl Runtime {
         self.root.draw(canvas, &self.focus);
     }
 
-    /// Run timers that are due; returns how long to wait for the next one.
-    pub fn run_timers(&mut self, now: u64) -> Option<u64> {
+    /// Run timers that are due.
+    pub fn run_timers(&mut self, now: u64) {
         for (place, ms, f) in self.timers.clone() {
             if self.due.get(&place).is_some_and(|&d| d <= now) {
                 // From now on, so that a slow program does not fall behind.
@@ -117,6 +117,9 @@ impl Runtime {
                 f();
             }
         }
+    }
+    /// Milliseconds until the next timer
+    pub fn next_timer(&self, now: u64) -> Option<u64> {
         self.due.values().min().map(|d| d.saturating_sub(now))
     }
 
@@ -232,11 +235,16 @@ impl Runtime {
 pub(crate) fn run(platform: &mut impl Platform, content: Content) {
     let mut rt = Runtime::new(content, platform.size());
     loop {
-        let wait = rt.run_timers(platform.now_ms());
+        rt.run_timers(platform.now_ms());
+        if store(|s| s.quit.get()) {
+            return;
+        }
         if rt.refresh(platform.now_ms()) {
             rt.draw(&mut platform.canvas());
             platform.present();
         }
+        // Only now: the composition may have brought new timers.
+        let wait = rt.next_timer(platform.now_ms());
         // Handlers see the interface as it was drawn, so update it after each.
         if let Some(event) = platform.event(wait) {
             if !rt.handle(event) {
@@ -317,5 +325,59 @@ impl TestWindow {
         let mut pixels = alloc::vec![0; (w * h) as usize];
         self.rt.draw(&mut Canvas::new(&mut pixels, w, h));
         pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// Delivers events at set times and ends when it would wait forever.
+    struct Script {
+        now: u64,
+        events: Vec<(u64, Event)>,
+        pixels: Vec<u32>,
+    }
+    impl Platform for Script {
+        fn size(&self) -> (i32, i32) {
+            (100, 100)
+        }
+        fn canvas(&mut self) -> Canvas<'_> {
+            Canvas::new(&mut self.pixels, 100, 100)
+        }
+        fn present(&mut self) {}
+        fn event(&mut self, wait: Option<u64>) -> Option<Event> {
+            let due = self.events.first().map(|e| e.0);
+            match (wait.map(|w| self.now + w), due) {
+                (None, None) => Some(Event::Close),
+                (Some(t), d) if d.is_none_or(|d| t < d) => {
+                    self.now = t;
+                    None
+                }
+                (_, d) => {
+                    self.now = d.unwrap();
+                    Some(self.events.remove(0).1)
+                }
+            }
+        }
+        fn now_ms(&self) -> u64 {
+            self.now
+        }
+    }
+
+    fn work(ui: &mut Ui) {
+        let (on, n) = (ui.remember(|| false), ui.remember(|| 0));
+        ui.button("start", move || on.set(true));
+        if on.get() && n.get() < 5 {
+            ui.every(10, move || n.update(|n| *n += 1));
+        }
+    }
+    #[test]
+    fn a_timer_starts_without_another_event() {
+        let events = vec![(100, Event::Down { x: 5, y: 5 }), (200, Event::Up { x: 5, y: 5 })];
+        let mut s = Script { now: 0, events, pixels: vec![0; 10_000] };
+        run(&mut s, work);
+        assert_eq!(s.now, 250);
     }
 }

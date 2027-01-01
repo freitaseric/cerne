@@ -36,12 +36,22 @@ Tested with QEMU only.
     ./app.sh new meu-app       # creates apps/meu-app from a small example
     ./app.sh run meu-app       # a window on this computer
     ./app.sh test meu-app
-    ./app.sh package meu-app   # build/meu-app.iso
+    ./app.sh package meu-app   # build/meu-app-0.1.0.cerne and build/meu-app.iso
 
-To install, insert `build/meu-app.iso` into the CD drive of the running virtual
-machine and open Apps > Installer. It also replaces and removes applications.
-Programs go to `/disk/apps`, their data to `/disk/data`. Packages have a checksum
-against damage but no signature: nothing proves who made them.
+A `.cerne` file is a package, much like an `.msi` on Windows: it describes the
+application and contains it, and the system's installer does the work. Packages
+cannot run code of their own during installation.
+
+To get it into a virtual machine, insert `build/meu-app.iso` into the CD drive
+while Cerne is running. In Files, open `cdrom` and then the package. The wizard
+shows the license (`license.txt`, if the application has one), options and
+progress. It can update, repair and remove, too. `C` in Files copies the package
+to `/disk`, where it can be opened later.
+
+Programs go to `/disk/apps`, their data to `/disk/data`. An update is written next
+to the old version, which stays in use until the new one is complete, even if the
+power fails. Packages have a checksum against damage but no signature: nothing
+proves who made them.
 
 Applications are written with **Seiva** (`seiva/`), a declarative library in the
 style of Jetpack Compose: a function describes the window for the current state,

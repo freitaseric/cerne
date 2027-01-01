@@ -1,8 +1,9 @@
 //! Application packages: what `app.sh package` makes and the installer reads.
 //!
 //! ```text
-//! "CERNEAP1", manifest length, program length (u32, little-endian)
+//! "CERNEAP1", lengths of manifest, license and program (u32, little-endian)
 //! manifest: lines of "key = value"
+//! license: text that the user has to accept, or empty
 //! program: an ELF file
 //! SHA-256 of everything before
 //! ```
@@ -17,10 +18,14 @@ use alloc::{format, string::String, vec::Vec};
 pub use sha256::sha256;
 
 const MAGIC: &[u8; 8] = b"CERNEAP1";
+/// Ending of package files
+pub const EXTENSION: &str = ".cerne";
+const HEAD: usize = 20;
 const MAX_MANIFEST: usize = 4096;
+const MAX_LICENSE: usize = 64 << 10;
 /// The file system cannot hold larger files.
 pub const MAX_PROGRAM: usize = 4 << 20;
-pub const MAX_PACKAGE: usize = 16 + MAX_MANIFEST + MAX_PROGRAM + 32;
+pub const MAX_PACKAGE: usize = HEAD + MAX_MANIFEST + MAX_LICENSE + MAX_PROGRAM + 32;
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Manifest {
@@ -28,6 +33,7 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub publisher: String,
     pub summary: String,
 }
 
@@ -42,6 +48,7 @@ impl Manifest {
                 "id" => m.id = value,
                 "name" => m.name = value,
                 "version" => m.version = value,
+                "publisher" => m.publisher = value,
                 "summary" => m.summary = value,
                 _ => {}
             }
@@ -51,7 +58,7 @@ impl Manifest {
         if m.id.is_empty() || m.id.len() > 32 || !m.id.chars().all(valid) {
             return Err("id: up to 32 lower-case letters, digits and dashes, please".into());
         }
-        for (key, value, limit) in [("name", &m.name, 32), ("version", &m.version, 16), ("summary", &m.summary, 200)] {
+        for (key, value, limit) in [("name", &m.name, 32), ("version", &m.version, 16), ("publisher", &m.publisher, 48), ("summary", &m.summary, 200)] {
             if value.chars().count() > limit || value.chars().any(char::is_control) {
                 return Err(format!("{key}: too long, or strange characters"));
             }
@@ -61,8 +68,20 @@ impl Manifest {
         }
         Ok(m)
     }
+    /// What a package with this manifest is called, such as "tarefas-1.0.0.cerne"
+    pub fn file_name(&self) -> String {
+        let plain = |c: char| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' };
+        format!("{}-{}{EXTENSION}", self.id, self.version.chars().map(plain).collect::<String>())
+    }
+    /// Is this version newer than `other`? Compares numbers as numbers: 1.10 is
+    /// newer than 1.9.
+    pub fn is_newer_than(&self, other: &Self) -> bool {
+        let parts = |v: &str| v.split(['.', '-']).map(|p| (p.parse::<u64>().unwrap_or(0), String::from(p))).collect::<Vec<_>>();
+        parts(&self.version) > parts(&other.version)
+    }
     pub fn to_text(&self) -> String {
-        format!("id = {}\nname = {}\nversion = {}\nsummary = {}\n", self.id, self.name, self.version, self.summary)
+        let Self { id, name, version, publisher, summary } = self;
+        format!("id = {id}\nname = {name}\nversion = {version}\npublisher = {publisher}\nsummary = {summary}\n")
     }
 }
 
@@ -70,16 +89,19 @@ impl Manifest {
 #[derive(Debug)]
 pub struct Package<'a> {
     pub manifest: Manifest,
+    pub license: &'a str,
     pub program: &'a [u8],
 }
 
-pub fn build(manifest: &Manifest, program: &[u8]) -> Result<Vec<u8>, String> {
+pub fn build(manifest: &Manifest, license: &str, program: &[u8]) -> Result<Vec<u8>, String> {
     let text = manifest.to_text();
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(program.len() as u32).to_le_bytes());
+    for len in [text.len(), license.len(), program.len()] {
+        out.extend_from_slice(&(len as u32).to_le_bytes());
+    }
     out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(license.as_bytes());
     out.extend_from_slice(program);
     let sum = sha256(&out);
     out.extend_from_slice(&sum);
@@ -87,28 +109,46 @@ pub fn build(manifest: &Manifest, program: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn parse(data: &[u8]) -> Result<Package<'_>, String> {
+/// The lengths of the parts, if the data is complete
+fn parts(data: &[u8]) -> Result<[usize; 3], String> {
     let bad = || String::from("This is not a Cerne package, or it is incomplete.");
-    let head = data.get(..16).filter(|h| h.starts_with(MAGIC)).ok_or_else(bad)?;
+    let head = data.get(..HEAD).filter(|h| h.starts_with(MAGIC)).ok_or_else(bad)?;
     let n = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap()) as usize;
-    let (manifest_len, program_len) = (n(8), n(12));
-    if manifest_len > MAX_MANIFEST || program_len > MAX_PROGRAM {
+    let (manifest, license, program) = (n(8), n(12), n(16));
+    if manifest > MAX_MANIFEST || license > MAX_LICENSE || program > MAX_PROGRAM {
         return Err("The application is too large.".into());
     }
-    let end = 16 + manifest_len + program_len;
-    if data.len() < end + 32 {
+    let ends = [HEAD + manifest, HEAD + manifest + license, HEAD + manifest + license + program];
+    if data.len() < ends[2] + 32 {
         return Err(bad());
     }
-    if sha256(&data[..end]) != data[end..end + 32] {
+    Ok(ends)
+}
+fn take<'a>(data: &'a [u8], [manifest, license, program]: [usize; 3]) -> Result<Package<'a>, String> {
+    let text = |part: &'a [u8]| core::str::from_utf8(part).map_err(|_| String::from("The package has invalid text."));
+    Ok(Package {
+        manifest: Manifest::parse(text(&data[HEAD..manifest])?)?,
+        license: text(&data[manifest..license])?,
+        program: &data[license..program],
+    })
+}
+
+pub fn parse(data: &[u8]) -> Result<Package<'_>, String> {
+    let ends = parts(data)?;
+    if sha256(&data[..ends[2]]) != data[ends[2]..ends[2] + 32] {
         return Err("The package is damaged: its checksum is wrong.".into());
     }
-    let text = core::str::from_utf8(&data[16..16 + manifest_len]).map_err(|_| bad())?;
-    let program = &data[16 + manifest_len..end];
+    let p = take(data, ends)?;
     // 64-bit little-endian ELF, executable, for x86_64
-    if !program.starts_with(b"\x7fELF\x02\x01\x01") || program.get(16..20) != Some(&[2, 0, 62, 0]) {
+    if !p.program.starts_with(b"\x7fELF\x02\x01\x01") || p.program.get(16..20) != Some(&[2, 0, 62, 0]) {
         return Err("The package does not contain a program for Cerne.".into());
     }
-    Ok(Package { manifest: Manifest::parse(text)?, program })
+    Ok(p)
+}
+/// For data that `parse` has accepted before: skips the slow checksum.
+/// Panics if that is not true.
+pub fn parse_unchecked(data: &[u8]) -> Package<'_> {
+    parts(data).and_then(|ends| take(data, ends)).expect("checked before")
 }
 
 #[cfg(test)]
@@ -120,21 +160,21 @@ mod tests {
         let mut program = vec![7; 5000];
         program[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         program[16..20].copy_from_slice(&[2, 0, 62, 0]);
-        let m = Manifest { id: "my-app".into(), name: "Meu Aplicação".into(), version: "1.0".into(), summary: "x = y".into() };
+        let m = Manifest { id: "my-app".into(), name: "Meu Aplicação".into(), version: "1.0".into(), publisher: "Eu & Cia".into(), summary: "x = y".into() };
         (m, program)
     }
 
     #[test]
     fn round_trip() {
         let (m, program) = sample();
-        let data = build(&m, &program).unwrap();
+        let data = build(&m, "Não há garantia.", &program).unwrap();
         let p = parse(&data).unwrap();
-        assert_eq!((p.manifest, p.program), (m, &program[..]));
+        assert_eq!((p.manifest, p.license, p.program), (m, "Não há garantia.", &program[..]));
     }
     #[test]
     fn any_damage_is_found() {
         let (m, program) = sample();
-        let good = build(&m, &program).unwrap();
+        let good = build(&m, "Não há garantia.", &program).unwrap();
         for i in 0..good.len() {
             let mut bad = good.clone();
             bad[i] ^= 0x10;
@@ -149,6 +189,15 @@ mod tests {
         for id in ["", "..", "../bin", "a/b", "A", "a b", "ç", &"a".repeat(33)] {
             assert!(Manifest::parse(&format!("id = {id}\nname = n\nversion = 1")).is_err(), "{id}");
         }
+    }
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        let m = |v: &str| Manifest { id: "x".into(), version: v.into(), ..Default::default() };
+        for (new, old) in [("1.10", "1.9"), ("2", "1.9.9"), ("1.0.1", "1.0"), ("10.0", "9.0")] {
+            assert!(m(new).is_newer_than(&m(old)) && !m(old).is_newer_than(&m(new)), "{new} {old}");
+        }
+        assert!(!m("1.0").is_newer_than(&m("1.0")));
+        assert_eq!(m("1.0 beta/2").file_name(), "x-1.0-beta-2.cerne");
     }
     #[test]
     fn iso_round_trip() {

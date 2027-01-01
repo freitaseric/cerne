@@ -166,8 +166,10 @@ fn installed_apps() -> Vec<(String, String)> {
         // An application without manifest was not installed completely.
         let Ok(manifest) = read_text(&format!("/disk/apps/{id}/manifest")) else { continue };
         let name = manifest.lines().find_map(|l| l.strip_prefix("name = ")).unwrap_or(&id);
-        if is_dir && all.len() < MENU_MAX {
-            all.push((name.into(), format!("/disk/apps/{id}/{id}")));
+        let hidden = manifest.lines().any(|l| l == "menu = no");
+        if is_dir && !hidden && all.len() < MENU_MAX {
+            let slot = manifest.lines().find_map(|l| l.strip_prefix("slot = ")).unwrap_or("a");
+            all.push((name.into(), format!("/disk/apps/{id}/{slot}/{id}")));
         }
     }
     all
@@ -268,9 +270,11 @@ impl Desktop {
         try_write(events, &Event::Focus(true).to_bytes())?;
         let pixels = map_memory(memory, w * h * 4)?;
         let (w, h) = (w as i32, h as i32);
-        let step = (self.next_id as i32 - 1) % 8 * 28;
-        let x = (60 + step * 2).min(self.screen.w - w - 1).max(1);
-        let y = (50 + step).min(self.panel().y - h - 1).max(TITLE_H);
+        // The first of a few staggered places that no other window is in
+        let (right, bottom) = (self.screen.w - w - 1, self.panel().y - h - 1);
+        let place = |i: i32| ((60 + i * 56).min(right).max(1), (50 + i * 28).min(bottom).max(TITLE_H));
+        let free = |&(x, y): &(i32, i32)| !self.windows.iter().any(|w| (w.at.x, w.at.y) == (x, y));
+        let (x, y) = (0..8).map(place).find(free).unwrap_or(place(0));
         if let Some(old) = self.windows.last() {
             old.send(Event::Focus(false));
             let outer = old.outer();

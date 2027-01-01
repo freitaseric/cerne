@@ -4,14 +4,15 @@
 # ./app.sh new <id>       create one in apps/<id>, from a small example
 # ./app.sh run <id>       try it in a window on this computer
 # ./app.sh test <id>      run its tests on this computer
-# ./app.sh package <id>   make build/<id>.iso. Insert that into the CD drive of a
-#                         virtual machine running Cerne, and open the Installer
+# ./app.sh package <id>   make the package build/<id>-<version>.cerne, and with
+#                         it build/<id>.iso. Insert that into the CD drive of a
+#                         virtual machine running Cerne: Files shows the package
 set -euo pipefail
 cd "$(dirname "$0")"
 
 command=${1:-} id=${2:-}
 host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
-usage() { sed -n '2,8p' "$0"; exit 2; }
+usage() { sed -n '2,9p' "$0"; exit 2; }
 [ -n "$id" ] || usage
 [[ $id =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "The id may have lower-case letters, digits and dashes."; exit 2; }
 [ "$command" = new ] || [ -d "apps/$id" ] || { echo "There is no apps/$id. Create it: ./app.sh new $id"; exit 1; }
@@ -35,7 +36,10 @@ TOML
 id = $id
 name = $id
 version = 0.1.0
+publisher =
 summary =
+# A file license.txt next to this one is shown before installing, and has to
+# be accepted.
 TXT
     cat > "apps/$id/src/main.rs" <<RUST
 #![cfg_attr(target_os = "none", no_std, no_main)]
@@ -64,6 +68,6 @@ package)
     ${CARGO:-cargo} build --release -p "$id" ${CARGO_FLAGS:-}
     mkdir -p build
     ${CARGO:-cargo} run -q --release -p pack --target "$(host)" -- \
-        "apps/$id/cerne.txt" "target/x86_64-unknown-none/release/$id" "build/$id.iso" ;;
+        "apps/$id" "target/x86_64-unknown-none/release/$id" build ;;
 *) usage ;;
 esac

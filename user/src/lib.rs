@@ -189,6 +189,31 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<()> {
     close(fd)?;
     result
 }
+/// The package on the disc in the CD drive, or why there is none.
+pub fn read_disc_package() -> core::result::Result<Vec<u8>, String> {
+    let fd = open("/dev/cdrom", O_READ).map_err(|_| String::from("This computer has no CD drive."))?;
+    let read_at = |at: u64, mut buf: &mut [u8]| -> Result<()> {
+        seek(fd, at)?;
+        while !buf.is_empty() {
+            match read(fd, buf)? {
+                0 => return Err(Errno::Io), // past the end
+                n => buf = &mut buf[n..],
+            }
+        }
+        Ok(())
+    };
+    let data = package::iso::read_package(read_at, package::MAX_PACKAGE);
+    let _ = close(fd);
+    match data {
+        Ok(Some(data)) => Ok(data),
+        Ok(None) => Err("This disc does not contain an application for Cerne.".into()),
+        Err(e) => Err(alloc::format!("The disc cannot be read: {e:?}")),
+    }
+}
+/// Size of the disc in the CD drive in bytes, 0 if there is none
+pub fn disc_size() -> u64 {
+    list_dir("/dev").unwrap_or_default().into_iter().find(|d| d.0 == "cdrom").map_or(0, |d| d.2)
+}
 /// (name, is a directory, size), directories first
 pub fn list_dir(path: &str) -> Result<Vec<(String, bool, u64)>> {
     let fd = open(path, O_READ)?;
