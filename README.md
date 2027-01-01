@@ -7,12 +7,13 @@ for heartwood, or core. Rename it as you like.)
 ## Try it
 
 You need [rustup](https://rustup.rs) and QEMU (`qemu-system-x86`), on macOS,
-Linux, or in WSL on Windows. The first build downloads the bare-metal Rust target.
+Linux, or in WSL on Windows. The first build downloads two more Rust targets.
 
     ./run.sh         # the desktop, in a window
     ./run.sh shell   # only a shell, in your terminal. Ctrl-A X quits
     ./run.sh test    # boots several times, runs the tests, uses the desktop
     ./run.sh cd x.iso  # the desktop, with this disc in the CD drive
+    ./run.sh uefi    # the desktop, started by UEFI firmware as on a real PC
     ./run.sh iso     # bootable image for GRUB; needs grub-mkrescue and xorriso
 
 The keyboard layout is Brazilian ABNT2; use `KEYMAP=us ./run.sh` for a US one.
@@ -30,6 +31,22 @@ it always starts from the disc, and `/disk` keeps your files and applications.
 On first use, open Apps > Installer, which sets up the empty disk.
 
 Tested with QEMU only.
+
+## Started by UEFI
+
+`./run.sh uefi` writes the image of a disk, `build/disk-boot.img`, and starts it
+with the UEFI firmware that comes with QEMU (on Linux, install OVMF). No GRUB is
+involved: `boot/` is our own loader. The disk has a GUID partition table with one
+FAT32 partition, which `esp/` writes:
+
+    EFI/BOOT/BOOTX64.EFI   the loader
+    cerne/kernel
+    cerne/options.txt      the kernel's command line
+    cerne/bin/             every file in here becomes a program in /bin
+
+The loader keeps the resolution that the firmware chose, unless the system cannot
+use it: it needs 32-bit RGB pixels, at most 4 million of them, below 4 GiB. If
+something is wrong, it says so on the screen.
 
 ## Your own applications
 
@@ -115,6 +132,8 @@ positions, starts again. There is no hot reload on Cerne itself.
       |                         drivers/              PCI, matching, resources
     mm/   frames -> page tables -> heap, stacks, user memory
     arch/ boot, interrupts, context switch: everything x86-specific
+      |
+    boot/                       UEFI loader, and what it tells the kernel
 
 A good reading order: `main.rs`, `arch/boot.s`, `mm/`, `sched.rs`, `syscall.rs`,
 `drivers/mod.rs`, `fs/mod.rs`.
@@ -123,6 +142,7 @@ A good reading order: `main.rs`, `arch/boot.s`, `mm/`, `sched.rs`, `syscall.rs`,
 
 | Area | Decision |
 |---|---|
+| Starting | By our own UEFI loader, or by any Multiboot 1 loader such as GRUB or QEMU's `-kernel`. Both end in `boot.s` and fill in the same `BootInfo` |
 | Kernel type | Hybrid: disk, keyboard and mouse drivers and the desktop are processes; the serial console, timer and file systems are in the kernel |
 | Isolation | One address space per process. No page is both writable and executable. Kernel code is read-only |
 | User pointers | Never followed directly. The kernel checks the process's page tables, then uses its own mapping |

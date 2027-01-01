@@ -19,6 +19,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2d47281998f4d2ec3a63acf067df95af90e24463102b0e318f2bc3a979722cf"
 
 [[package]]
+name = "boot"
+version = "0.1.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -56,6 +60,10 @@ dependencies = [
  "cfg-if",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "esp"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"
@@ -156,6 +164,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.1.0"
+dependencies = [
+ "boot",
+ "esp",
+]
+
+[[package]]
 name = "installer"
 version = "0.1.0"
 dependencies = [
@@ -200,6 +216,7 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "boot",
  "font",
 ]
 
