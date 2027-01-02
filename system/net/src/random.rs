@@ -1,9 +1,14 @@
 //! Numbers that nobody can predict, for `netstack`.
 use alloc::{boxed::Box, vec::Vec};
 use core::arch::x86_64::{__cpuid, _rdrand64_step, _rdtsc};
-use package::sha256;
+use package::Sha512;
 use user::{pid, read_text, yield_now};
 
+fn hash(data: &[u8]) -> [u8; 64] {
+    let mut h = Sha512::default();
+    h.update(data);
+    h.finish()
+}
 #[target_feature(enable = "rdrand")]
 fn rdrand() -> Option<u64> {
     let mut n = 0;
@@ -26,15 +31,10 @@ pub fn source() -> netstack::Random {
             seed.extend(unsafe { rdrand() }.unwrap_or(0).to_le_bytes());
         }
     }
-    let mut state = sha256(&seed);
+    let mut state = hash(&seed);
     Box::new(move || {
-        let mut input = [0; 40];
-        input[..32].copy_from_slice(&state);
-        input[32..].copy_from_slice(&time().to_le_bytes());
-        // One half is the number, and never used again. The other is the next secret.
-        let out = sha256(&input);
-        input[39] ^= 0xFF;
-        state = sha256(&input);
-        u32::from_le_bytes([out[0], out[1], out[2], out[3]])
+        // One part is the number, and never used again. The other is the next secret.
+        state = hash(&[&state[..32], &time().to_le_bytes()].concat());
+        u32::from_le_bytes([state[32], state[33], state[34], state[35]])
     })
 }
