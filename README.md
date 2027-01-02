@@ -26,10 +26,10 @@ back. Files in `/disk` are kept in `build/disk.img`.
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
 EFI), at least 64 MB of memory, a hard disk that is **IDE**, **SATA** (AHCI) or
-**NVMe**, a CD drive that is **IDE** or **SATA**, and a **PS/2** mouse. Start it
-from the .iso. The system itself is not installed: it always starts from the
-disc, and `/disk` keeps your files and applications. On first use, open Apps >
-Installer, which sets up the empty disk.
+**NVMe**, a CD drive that is **IDE** or **SATA**, and a mouse that is **PS/2** or
+on a **USB 3** (xHCI) controller. Start it from the .iso. The system itself is not
+installed: it always starts from the disc, and `/disk` keeps your files and
+applications. On first use, open Apps > Installer, which sets up the empty disk.
 
 Tested with QEMU only.
 
@@ -208,11 +208,11 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `nvme` and `ahci`. It gets the device's registers as
-memory, DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to
-write one, with an example. When such a driver ends, the kernel first cuts the device off from memory, and only
-then frees the pages it was using. But without an IOMMU, a faulty driver can still
-have its device write anywhere while it runs.
+in `system/`, such as `nvme` or `usb`. It gets the device's registers as memory,
+DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
+with an example. When such a driver ends, the kernel first cuts the device off
+from memory, and only then frees the pages it was using. But without an IOMMU, a
+faulty driver can still have its device write anywhere while it runs.
 
 **In the kernel** (`drivers/virtual_devices.rs`, `serial.rs`): less work and
 faster, but a panic there stops the system.
@@ -226,9 +226,10 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, USB, network or sound.
-  Disks need sectors of 512 bytes.
-  Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
+- 4 GiB of RAM at most. No ACPI, network or sound. Disks need sectors of 512 bytes.
+- USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
+  have had since about 2015. Older ones work if the BIOS presents the keyboard
+  and mouse as PS/2. Tablets and touchpads that report positions are ignored.
 - No graphics acceleration. The resolution is fixed at boot. Only
   applications made with Seiva have text selection, undo and the clipboard; the
   included Editor and Terminal do not. The font covers Western European
