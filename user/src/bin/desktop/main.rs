@@ -77,6 +77,8 @@ struct Desktop {
     starting: Option<(String, u64)>,
     /// What was last written to the log and when, if tests have asked for it
     trace: Option<(String, u64)>,
+    /// How much the keyboard and the mouse have sent, if there is a `trace`
+    inputs: usize,
     done: bool,
 }
 
@@ -121,6 +123,7 @@ fn main(_: &str) -> i64 {
         started: Vec::new(),
         starting: None,
         trace: options.split_whitespace().any(|o| o == "trace").then(|| (String::new(), 0)),
+        inputs: 0,
         done: false,
     };
     println!("desktop: {}x{}, keymap {layout}", info.width, info.height);

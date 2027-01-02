@@ -54,7 +54,9 @@ try:
     m.key("alt", "tab")
     m.top("Terminal")
     m.type("selftest rude-window\n")
-    time.sleep(6)
+    m.top("It stood firm", 60)
+    m.key("alt", "f4")
+    m.top("Terminal")
 
     found = m.log.count(b" mouse")
     m.type(f"kill {INPUT}\n")
