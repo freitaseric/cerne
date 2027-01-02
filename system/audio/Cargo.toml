@@ -1,0 +1,17 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "audio"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../abi" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+user = { path = "../../user" }

@@ -126,7 +126,9 @@ When the driver restarts, calls fail with `PeerGone`; connect again, which fails
 with `NotFound` for a moment. The name then leads to the new instance.
 
 `abi::net` describes the messages of network cards. `system/ethernet/` is such a
-driver, and its `src/test.rs` a client.
+driver, and its `src/test.rs` a client. `abi::audio` has those of sound cards, for
+which programs use `user::audio`. `system/audio/` serves several programs at once,
+and notices when one ends.
 
 ## 6. Tests
 
