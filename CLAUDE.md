@@ -35,7 +35,9 @@ English; `apps/` is in Portuguese.
 - Structs in `abi` that the kernel copies out must have no implicit padding.
 - Requests to driver processes may be repeated after a crash, so they must be
   safe to repeat.
-- A disk is formatted only if it is empty or carries the marker. Keep it so.
+- A disk is formatted only if it is empty or carries the marker. The one exception
+  is `kernel/src/install.rs`: started from the installation medium, it may erase
+  the disk whose name the user has typed. Keep it so.
 - The kernel has no external crates. Only Seiva's PC window uses one.
 - Tests find windows, buttons and processes by name (`tests/qemu.py`). Do not
   rely on positions or process numbers.
