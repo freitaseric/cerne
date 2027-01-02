@@ -138,6 +138,7 @@ fn child(args: &str) -> i64 {
             }
             "rude-window" => return rude_window(),
             "window" => return obedient_window(&args["window ".len()..]),
+            "frame" => return resizable_window(&args["frame ".len()..]),
             "sse" => return sse(n),
             "power" => return power(n),
             "write-pattern" => {
@@ -584,6 +585,9 @@ fn rude_window() -> i64 {
         ([10, 10, 0], [writer, small]),
         ([10, 10, 0], [small, file]),
         ([10, 10, u64::MAX], [small, writer]), // unknown options
+        ([10, 10, 8], [small, writer]),
+        ([10, 10, 1 << 48], [small, writer]),
+        ([10, 10, gui::RESIZABLE | gui::min_size(11, 1)], [small, writer]), // smaller than it may be
     ] {
         let mut m = user::message(gui::OPEN, args, &mut data, 5);
         m.handles = handles;
@@ -607,11 +611,40 @@ fn rude_window() -> i64 {
     call(fd, &mut m, 2000).unwrap();
     assert_eq!(m.op, 0);
     let id = m.args[0];
-    for (op, answer) in [(gui::COPY, Errno::Invalid as u32), (gui::CLOSE, 0), (gui::PASTE, Errno::NotFound as u32)] {
+    let invalid = Errno::Invalid as u32;
+    for (op, answer) in [(gui::COPY, invalid), (gui::RESIZE, invalid), (gui::CLOSE, 0), (gui::PASTE, Errno::NotFound as u32)] {
         let mut m = user::message(op, [id, 0, 0], &mut [0xFF; MAX_MESSAGE], MAX_MESSAGE);
         call(fd, &mut m, 2000).unwrap();
         assert_eq!(m.op, answer);
     }
+    // One that can change its size. More tries than the desktop can have files open
+    let mut m = user::message(gui::OPEN, [32, 32, gui::RESIZABLE | gui::NO_TITLE_BAR], &mut data, 5);
+    m.handles = [small, writer];
+    call(fd, &mut m, 2000).unwrap();
+    assert_eq!(m.op, 0);
+    let id = m.args[0];
+    for _ in 0..20 {
+        for (op, a, b, handle, good) in [
+            (gui::RESIZE, 0, 10, small, false),
+            (gui::RESIZE, 10, huge, small, false),
+            (gui::RESIZE, u64::MAX, u64::MAX, small, false),
+            (gui::RESIZE, 32, 33, small, false), // more pixels than memory
+            (gui::RESIZE, 10, 10, NO_HANDLE, false),
+            (gui::RESIZE, 10, 10, writer, false),
+            (gui::RESIZE, 1, 1, small, true), // not what it was asked for
+            (gui::RESIZE, 1024, 1, small, true),
+            (gui::POINTER, gui::shape::RESIZE_UP, 0, NO_HANDLE, true),
+            (gui::POINTER, gui::shape::RESIZE_UP + 1, 0, small, false),
+            (gui::POINTER, u64::MAX, 0, NO_HANDLE, false),
+        ] {
+            let mut m = user::message(op, [id, a, b], &mut data, 0);
+            m.handles[0] = handle;
+            call(fd, &mut m, 2000).unwrap();
+            assert_eq!(m.op == 0, good, "{op} {a} {b} {handle}");
+        }
+    }
+    let mut m = user::message(gui::CLOSE, [id, 0, 0], &mut data, 0);
+    call(fd, &mut m, 2000).unwrap();
     [events, writer, small, file, fd].iter().for_each(|&fd| close(fd).unwrap());
 
     // Windows come and go without a trace.
@@ -670,6 +703,56 @@ fn obedient_window(args: &str) -> i64 {
             }
             Some(Event::Hover { x, y }) => w.set_title(&format!("{args} hover {x} {y}")),
             Some(Event::RightDown { x, y }) => w.set_title(&format!("{args} right {x} {y}")),
+            _ => {}
+        }
+    }
+}
+
+/// Run by tests/features/windows.py. Its title says how large it is, and a
+/// line along the edges of its picture shows it. Keys make it behave badly.
+fn resizable_window(args: &str) -> i64 {
+    let (name, bare) = args.strip_prefix("bare ").map_or((args, 0), |name| (name, gui::NO_TITLE_BAR));
+    let options = gui::RESIZABLE | gui::min_size(200, 150) | bare;
+    let mut w = ui::Window::open_with(name, 300, 200, options).unwrap();
+    let show = |w: &mut ui::Window| {
+        let all = ui::rect(0, 0, w.w, w.h);
+        w.canvas().fill(all, ui::color::DANGER);
+        w.canvas().fill(all.grow(-4), ui::color::PAPER);
+        w.present();
+        w.set_title(&format!("{name} {}x{}", w.w, w.h));
+    };
+    show(&mut w);
+    let mut deaf = false;
+    loop {
+        match w.event(FOREVER) {
+            Some(Event::Close) => return 0,
+            Some(Event::Resize { w: width, h }) if !deaf => {
+                w.resize(width, h);
+                show(&mut w);
+            }
+            // Never answer `Resize` again.
+            Some(Event::Key { ch: Some('d'), .. }) => {
+                deaf = true;
+                w.set_title(&format!("{name} is deaf"));
+            }
+            Some(Event::Key { ch: Some('h'), .. }) => {
+                w.set_pointer(gui::shape::HAND);
+                w.set_title(&format!("{name} has a hand"));
+            }
+            // Do not look at events for a while, then count the sizes.
+            Some(Event::Key { ch: Some('z'), .. }) => {
+                w.set_title(&format!("{name} sleeps"));
+                sleep_ms(3000);
+                let mut seen = Vec::new();
+                while let Some(e) = w.event(300) {
+                    if let Event::Resize { w: width, h } = e {
+                        seen.push((width, h));
+                        w.resize(width, h);
+                        w.present();
+                    }
+                }
+                w.set_title(&format!("{name} saw {} {:?}", seen.len(), seen.last().unwrap()));
+            }
             _ => {}
         }
     }

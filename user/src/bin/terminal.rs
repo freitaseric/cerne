@@ -8,12 +8,17 @@ use user::*;
 
 entry!(main);
 
-const COLUMNS: usize = 80;
-const ROWS: usize = 28;
+// At first, and at least
+const COLUMNS: i32 = 80;
+const ROWS: i32 = 28;
+const MIN_COLUMNS: i32 = 20;
+const MIN_ROWS: i32 = 4;
 const HISTORY: usize = 1000;
 const PAD: i32 = 4;
 
 struct Terminal {
+    columns: usize,
+    rows: usize,
     /// History followed by the visible lines; the last one is being written.
     lines: Vec<Vec<char>>,
     column: usize,
@@ -36,7 +41,7 @@ impl Terminal {
             '\t' => (0..8 - self.column % 8).for_each(|_| self.put(' ')),
             c if c < ' ' => {}
             c => {
-                if self.column >= COLUMNS {
+                if self.column >= self.columns {
                     self.new_line();
                 }
                 let line = self.lines.last_mut().unwrap();
@@ -51,7 +56,7 @@ impl Terminal {
     fn new_line(&mut self) {
         self.lines.push(Vec::new());
         self.column = 0;
-        if self.lines.len() > HISTORY + ROWS {
+        if self.lines.len() > HISTORY + self.rows {
             self.lines.drain(..HISTORY / 4);
         }
     }
@@ -82,8 +87,8 @@ impl Terminal {
         let size = rect(0, 0, w.w, w.h);
         let mut c = w.canvas();
         c.fill(size, color::NIGHT);
-        let first = self.lines.len().saturating_sub(ROWS + self.back);
-        for (row, line) in self.lines[first..].iter().take(ROWS).enumerate() {
+        let first = self.lines.len().saturating_sub(self.rows + self.back);
+        for (row, line) in self.lines[first..].iter().take(self.rows).enumerate() {
             let y = PAD + row as i32 * CH;
             for (i, &ch) in line.iter().enumerate() {
                 c.glyph(PAD + i as i32 * CW, y, ch, color::GLOW);
@@ -91,14 +96,20 @@ impl Terminal {
         }
         if self.back == 0 {
             let row = (self.lines.len() - 1 - first) as i32;
-            let column = self.column.min(COLUMNS - 1) as i32;
+            let column = self.column.min(self.columns - 1) as i32;
             c.fill(rect(PAD + column * CW, PAD + row * CH + CH - 2, CW, 2), 0x7FD1B9);
         }
         w.present();
     }
     fn scroll(&mut self, by: isize) {
-        let most = self.lines.len().saturating_sub(ROWS);
+        let most = self.lines.len().saturating_sub(self.rows);
         self.back = self.back.saturating_add_signed(by).min(most);
+    }
+    /// As many characters as fit. Lines that are longer are cut off.
+    fn fit(&mut self, w: &Window) {
+        self.columns = ((w.w - 2 * PAD) / CW) as usize;
+        self.rows = ((w.h - 2 * PAD) / CH) as usize;
+        self.scroll(0);
     }
 }
 
@@ -122,10 +133,14 @@ fn start_shell() -> Result<(u64, u64, u64)> {
 }
 
 fn main(_: &str) -> i64 {
-    let (width, height) = (COLUMNS as i32 * CW + 2 * PAD, ROWS as i32 * CH + 2 * PAD);
-    let mut w = Window::open("Terminal", width, height).unwrap();
+    let size = |columns: i32, rows: i32| (columns * CW + 2 * PAD, rows * CH + 2 * PAD);
+    let ((width, height), (min_w, min_h)) = (size(COLUMNS, ROWS), size(MIN_COLUMNS, MIN_ROWS));
+    let options = gui::RESIZABLE | gui::min_size(min_w as u16, min_h as u16);
+    let mut w = Window::open_with("Terminal", width, height, options).unwrap();
+    w.set_pointer(gui::shape::TEXT);
     let (shell, input, output) = start_shell().unwrap();
-    let mut t = Terminal { lines: vec![Vec::new()], column: 0, back: 0, partial: Vec::new() };
+    let mut t = Terminal { columns: 0, rows: 0, lines: vec![Vec::new()], column: 0, back: 0, partial: Vec::new() };
+    t.fit(&w);
     let mut buf = vec![0; 4096];
     loop {
         t.draw(&mut w);
@@ -143,9 +158,13 @@ fn main(_: &str) -> i64 {
                     let _ = kill(shell);
                     return 0;
                 }
+                Event::Resize { w: width, h: height } => {
+                    w.resize(width, height);
+                    t.fit(&w);
+                }
                 Event::Wheel { by: n, .. } => t.scroll(-3 * n as isize),
-                Event::Key { code: key::PAGE_UP, .. } => t.scroll(ROWS as isize / 2),
-                Event::Key { code: key::PAGE_DOWN, .. } => t.scroll(-(ROWS as isize / 2)),
+                Event::Key { code: key::PAGE_UP, .. } => t.scroll(t.rows as isize / 2),
+                Event::Key { code: key::PAGE_DOWN, .. } => t.scroll(-(t.rows as isize / 2)),
                 Event::Key { code: key::BACKSPACE, .. } => drop(try_write(input, &[8])),
                 Event::Key { ch: Some(c), mods, .. } if mods & CTRL == 0 => {
                     t.back = 0;

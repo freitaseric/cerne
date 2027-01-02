@@ -163,7 +163,11 @@ again, but open applications end with it. The protocol is `abi::gui`; `user::ui`
 has the drawing functions. `calculator.rs` is a good first example.
 
 - Editor: Ctrl+S save, Ctrl+O open, Ctrl+N new. UTF-8 text up to 1 MiB.
-- Windows: drag the title bar, Alt+Tab switches, Alt+F4 closes.
+- Windows: drag the title bar to move them, or to the left or right side of the
+  screen to fill that half. Its buttons close, minimize and zoom; a double click
+  zooms, too. Alt+Tab switches, Alt+F4 closes. Minimized windows wait in the panel.
+- Edges and corners can be dragged if the program allows it. Of those included,
+  only the terminal does so far.
 - Files: Enter opens, Backspace goes up, Del deletes.
 
 ## Drivers
@@ -198,10 +202,10 @@ long as with the same driver inside the kernel.
   an IOMMU, which would confine its device.
 - 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA), network or sound.
   Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
-- No graphics acceleration. The resolution is fixed at boot. Windows cannot be
-  resized, and there is no undo or text selection. Programs can use a clipboard
-  (`Window::copy` and `paste`), but none of those included does so yet. The font
-  covers Western European languages only.
+- No graphics acceleration. The resolution is fixed at boot. There is no undo
+  or text selection. Programs can use a clipboard (`Window::copy` and `paste`),
+  but none of those included does so yet. The font covers Western European
+  languages only.
 - No users or file permissions, so any program can `kill` any other.
   Any program,
   installed ones included, can read `/dev/input` (what is typed) and all files.

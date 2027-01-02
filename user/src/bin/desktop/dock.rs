@@ -1,5 +1,5 @@
 //! The panel at the bottom: programs to start, the clock, shutting down.
-use super::{menu::MENU, Desktop};
+use super::{menu::MENU, windows::Window, Desktop};
 use user::ui::{color, rect, text_width, Canvas, Rect, CH};
 use user::*;
 
@@ -13,6 +13,7 @@ const APPS: [(&str, &str); 5] = [
 ];
 pub const SHUT_DOWN: &str = "Shut down";
 pub const CONFIRM: &str = "Really?";
+const MINIMIZED_W: i32 = 120;
 
 impl Desktop {
     pub fn panel(&self) -> Rect {
@@ -30,6 +31,16 @@ impl Desktop {
     pub fn power_button(&self) -> Rect {
         let w = text_width(SHUT_DOWN) + 20;
         rect(self.screen.w - w - 4, self.panel().y + 4, w, PANEL_H - 8)
+    }
+    /// The minimized windows, as far as there is room for them
+    pub fn minimized_buttons(&self) -> impl Iterator<Item = (Rect, &Window)> {
+        let (menu, end) = (self.menu_button(), self.power_button().x - 72);
+        let places = (0..).map(move |i| rect(menu.x + menu.w + 16 + i * (MINIMIZED_W + 4), menu.y, MINIMIZED_W, menu.h));
+        places.take_while(move |r| r.x + r.w <= end).zip(self.windows.iter().filter(|w| w.minimized))
+    }
+    /// Where a minimized window goes to, and comes back from
+    pub fn minimized_place(&self, id: u64) -> Rect {
+        self.minimized_buttons().find(|(_, w)| w.id == id).map_or(self.menu_button(), |(r, _)| r)
     }
 
     /// Keep the clock right, and forget about shutting down after a while.
@@ -59,6 +70,10 @@ impl Desktop {
                 self.start(program);
             }
         }
+        let minimized = self.minimized_buttons().find(|(r, _)| r.contains(x, y)).map(|(_, w)| w.id);
+        if let Some(id) = minimized {
+            self.raise(id);
+        }
         if self.menu_button().contains(x, y) {
             self.open_menu();
         }
@@ -79,6 +94,10 @@ impl Desktop {
             c.button(r, name, false);
         }
         c.button(self.menu_button(), MENU, self.menu.is_some());
+        for (r, w) in self.minimized_buttons() {
+            c.button(r, "", false);
+            c.clipped(rect(r.x + 8, r.y, r.w - 16, r.h)).text(r.x + 8, r.y + (r.h - CH) / 2, &w.title, color::FAINT);
+        }
         let asking = self.confirm_until != 0;
         let power = self.power_button();
         c.button(power, if asking { CONFIRM } else { SHUT_DOWN }, asking);

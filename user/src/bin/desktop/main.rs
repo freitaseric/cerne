@@ -12,6 +12,7 @@ mod draw;
 mod input;
 mod keymap;
 mod menu;
+mod motion;
 mod windows;
 
 use alloc::{format, string::String, vec, vec::Vec};
@@ -30,14 +31,29 @@ struct Desktop {
     memory: *mut u32,
     /// The picture is put together here, then copied, so it does not flicker.
     back: Vec<u32>,
-    damage: Rect,
-    /// Bottom to top. The top one has the keyboard.
+    /// What has to be drawn again: parts that do not overlap
+    damage: Vec<Rect>,
+    /// Bottom to top
     windows: Vec<Window>,
+    /// The id of the window that has the keyboard
+    keyboard: Option<u64>,
+    /// A window that has been closed and is fading away
+    ghost: Option<Window>,
+    /// When the animations go on
+    next_frame: u64,
     next_id: u64,
     pointer: (i32, i32),
     /// Mouse buttons that are down, as in `InputEvent::state`
     buttons: u8,
     grab: Option<Grab>,
+    /// What the window that is being moved will fill, if it is let go here
+    target: Option<Rect>,
+    /// The last click on a title bar: the window's id and the time
+    bar_click: (u64, u64),
+    /// One of `gui::shape`
+    pointer_shape: u64,
+    /// The window whose buttons the pointer is over
+    hovered: Option<u64>,
     mods: u16,
     alt_gr: bool,
     keymap: Keymap,
@@ -65,12 +81,19 @@ fn main(_: &str) -> i64 {
         stride: info.stride as usize,
         memory,
         back: vec![0; (info.width * info.height) as usize],
-        damage: screen,
+        damage: vec![screen],
         windows: Vec::new(),
+        keyboard: None,
+        ghost: None,
+        next_frame: 0,
         next_id: 1,
         pointer: (screen.w / 2, screen.h / 2),
         buttons: 0,
         grab: None,
+        target: None,
+        bar_click: (0, 0),
+        pointer_shape: gui::shape::ARROW,
+        hovered: None,
         mods: 0,
         alt_gr: false,
         keymap: Keymap::new(layout),
@@ -91,13 +114,17 @@ fn main(_: &str) -> i64 {
     let mut buf = vec![0; MAX_MESSAGE];
     while !d.done {
         d.tick();
+        // Those whose pipes were full might have room now.
+        d.windows.iter_mut().for_each(Window::send_size);
+        d.animate();
+        d.update_looks();
         d.render();
         d.describe();
         let mut items = vec![PollItem { fd: server, ready: 0 }];
         items.extend(input.iter().map(|&fd| PollItem { fd, ready: 0 }));
         let first_window = items.len();
         items.extend(d.windows.iter().map(|w| PollItem { fd: w.events, ready: 0 }));
-        poll(&mut items, 500).unwrap();
+        poll(&mut items, d.patience()).unwrap();
 
         // The pipe of a program that has ended
         let gone: Vec<u64> =
@@ -115,15 +142,27 @@ fn main(_: &str) -> i64 {
 }
 
 impl Desktop {
-    /// Tell tests what is where: one line with tabs between the items.
+    /// Tell tests what is where: one line with tabs between the items. Only
+    /// once nothing moves any more.
     fn describe(&mut self) {
+        if self.is_moving() {
+            return;
+        }
         let Some((last, when)) = &self.trace else { return };
         let now = uptime_ms();
         let mut line = String::from("scene:");
         let mut add = |kind: &str, r: Rect, name: &str| {
             line += &format!("\t{kind} {} {} {} {} {name}", r.x, r.y, r.w, r.h);
         };
-        self.windows.iter().for_each(|w| add("window", w.at, &w.title));
+        for w in &self.windows {
+            add(if w.minimized { "minimized" } else { "window" }, w.at, &w.title);
+            if !w.minimized && w.title_height() > 0 {
+                for (r, what) in w.buttons().into_iter().zip(["close", "minimize", "zoom"]) {
+                    add("button", r, &format!("{what} {}", w.title));
+                }
+            }
+        }
+        self.minimized_buttons().for_each(|(r, w)| add("button", r, &format!("restore {}", w.title)));
         self.app_buttons().for_each(|(r, (name, _))| add("button", r, name));
         add("button", self.menu_button(), MENU);
         let area = self.menu_area();
@@ -174,11 +213,15 @@ impl Desktop {
             }
             return result;
         }
+        let resized = (m.op == gui::RESIZE).then(|| self.change_pixels(m));
         for &h in m.handles.iter().filter(|&&h| h != NO_HANDLE) {
             let _ = close(h);
         }
         if too_long {
             return Err(Errno::TooBig);
+        }
+        if let Some(result) = resized {
+            return result.map(|()| 0);
         }
         if m.op == gui::NOTIFY {
             return Err(Errno::Invalid); // not there yet
@@ -186,14 +229,16 @@ impl Desktop {
         let has_keyboard = self.focused().is_some_and(|w| w.pid == m.sender);
         // Programs can only refer to their own windows.
         let w = self.windows.iter_mut().find(|w| w.id == m.args[0] && w.pid == m.sender).ok_or(Errno::NotFound)?;
-        let (id, area) = (w.id, w.at);
+        let id = w.id;
         match m.op {
-            gui::PRESENT => self.redraw(area),
+            gui::PRESENT => self.redraw_content(id),
             gui::TITLE => {
                 w.title = String::from_utf8_lossy(data).into_owned();
-                let outer = w.outer();
-                self.redraw(outer);
+                let bar = w.outer();
+                let area = if w.minimized { self.panel() } else { rect(bar.x, bar.y, bar.w, windows::TITLE_H) };
+                self.redraw(area);
             }
+            gui::POINTER => self.set_shape(id, m.args[1])?,
             gui::CLOSE => self.remove(id),
             gui::NEXT_HOVER => w.next_hover(),
             gui::COPY | gui::PASTE if !has_keyboard => return Err(Errno::Denied),

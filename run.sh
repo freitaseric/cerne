@@ -77,7 +77,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         ./app.sh package tarefas
