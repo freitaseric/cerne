@@ -1,0 +1,9 @@
+[package]
+name = "cfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+abi = { path = "../abi" }

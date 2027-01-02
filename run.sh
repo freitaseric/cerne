@@ -21,7 +21,7 @@ PROGRAMS=$(for p in user/src/bin/* system/*; do basename "$p" .rs; done)
 KEYMAP=${KEYMAP:-br}
 mkdir -p build
 
-new_disk() { # the marker asks the kernel to format it; see kernel/src/fs/cfs.rs
+new_disk() { # the marker asks the kernel to format it; see cfs/src/lib.rs
     dd if=/dev/zero of="$1" bs=1048576 count=16 2> /dev/null
     printf CERNEFMT | dd of="$1" conv=notrunc 2> /dev/null
 }
@@ -77,7 +77,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p esp -p package -p seiva -p tarefas --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         ./app.sh package tarefas

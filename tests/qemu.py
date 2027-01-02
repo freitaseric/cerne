@@ -21,7 +21,7 @@ ACCENT = {"á": ("bracket_left", "a"), "é": ("bracket_left", "e"), "í": ("brac
           "ó": ("bracket_left", "o"), "ã": ("apostrophe", "a"), "õ": ("apostrophe", "o")}
 
 
-GREEN = "1f6f5c"  # title bar of the window that has the keyboard
+ACTIVE_BAR = "e4e0d8"  # title bar of the window that has the keyboard
 
 
 class Window:

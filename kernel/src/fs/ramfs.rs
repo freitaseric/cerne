@@ -3,6 +3,7 @@ use super::{Entry, Kind, Node};
 use crate::sync::Mutex;
 use abi::Errno;
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use core::any::Any;
 use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 const MAX_FILE: usize = 8 << 20;
@@ -14,6 +15,11 @@ static BUDGET: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_budget(bytes: usize) {
     BUDGET.store(bytes, Relaxed);
+}
+
+fn space() -> Result<(u64, u64), Errno> {
+    let (total, used) = (BUDGET.load(Relaxed), USED.load(Relaxed));
+    Ok((total as u64, total.saturating_sub(used) as u64))
 }
 
 struct RamFile(Mutex<Vec<u8>>);
@@ -58,6 +64,9 @@ impl Node for RamFile {
     fn read_at(&self, at: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         Ok(super::read_slice(&self.0.lock(), at, buf))
     }
+    fn space(&self) -> Result<(u64, u64), Errno> {
+        space()
+    }
     fn write_at(&self, at: u64, new: &[u8]) -> Result<usize, Errno> {
         let end = at.checked_add(new.len() as u64).filter(|&e| e <= MAX_FILE as u64).ok_or(Errno::TooBig)? as usize;
         let mut data = self.0.lock();
@@ -77,6 +86,9 @@ impl Node for RamFile {
 impl Node for RamDir {
     fn kind(&self) -> Kind {
         Kind::Dir
+    }
+    fn space(&self) -> Result<(u64, u64), Errno> {
+        space()
     }
     fn lookup(&self, name: &str) -> Result<Arc<dyn Node>, Errno> {
         self.0.lock().get(name).cloned().ok_or(Errno::NotFound)
@@ -109,6 +121,23 @@ impl Node for RamDir {
         }
         // Open files stay readable until the last descriptor closes.
         children.remove(name);
+        Ok(())
+    }
+    fn rename(&self, name: &str, dir: &dyn Node, new: &str) -> Result<(), Errno> {
+        let dir = (dir as &dyn Any).downcast_ref::<Self>().ok_or(Errno::OtherFileSystem)?;
+        let node = self.lookup(name)?;
+        // One directory at a time, as two could deadlock. In between, the node
+        // has both names.
+        {
+            let mut children = dir.0.lock();
+            match children.get(new) {
+                Some(old) if Arc::ptr_eq(old, &node) => return Ok(()),
+                Some(old) if old.kind() == Kind::Dir || node.kind() == Kind::Dir => return Err(Errno::Exists),
+                _ => {}
+            }
+            children.insert(new.into(), node);
+        }
+        self.0.lock().remove(name);
         Ok(())
     }
 }

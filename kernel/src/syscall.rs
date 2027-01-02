@@ -34,7 +34,9 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Exit => unreachable!(),
         Sys::Write => {
             let file = me.file(a)?;
-            transfer(c, false, |at, buf| {
+            // Each piece that goes to a disk has to wait for it.
+            let chunk = if file.node.is_stream() { CHUNK } else { cfs::MAX_WRITE };
+            transfer(c, chunk, false, |at, buf| {
                 me.with_memory(|m| m.copy_in(offset(b, at)?, buf))?;
                 file.write(buf)
             })
@@ -42,7 +44,7 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Read => {
             let file = me.file(a)?;
             // More of a stream might take forever to arrive.
-            transfer(c, file.node.is_stream(), |at, buf| {
+            transfer(c, CHUNK, file.node.is_stream(), |at, buf| {
                 let n = file.read(buf)?;
                 me.with_memory(|m| m.copy_out(offset(b, at)?, &buf[..n]))?;
                 Ok(n)
@@ -125,6 +127,17 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
             me.with_memory(|m| m.copy_out(a, &raw))?;
             me.add_handle(Handle::Memory(memory))
         }
+        Sys::Rename => fs::rename(&path(me, a, b)?, &path(me, c, d)?).map(|_| 0),
+        Sys::FileInfo => {
+            let node = fs::resolve(&path(me, a, b)?)?;
+            let is_dir = (node.kind() == fs::Kind::Dir) as u64;
+            // The fields of abi::FileInfo; the last one includes its padding.
+            write_numbers(me, c, &[node.size(), node.modified(), is_dir])
+        }
+        Sys::DiskInfo => {
+            let (total, free) = fs::resolve(&path(me, a, b)?)?.space()?;
+            write_numbers(me, c, &[total, free])
+        }
         Sys::PrepareDisk => crate::prepare_disk(&path(me, a, b)?).map(|_| 0),
         Sys::DmaAddress => {
             // Endpoints do not travel, so only a driver has one with a device.
@@ -155,6 +168,11 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         }
         Sys::WaitInterrupt => server(me, a)?.0.wait_interrupt(b),
     }
+}
+
+fn write_numbers(me: &Task, ptr: u64, numbers: &[u64]) -> Result<u64, Errno> {
+    let raw: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+    me.with_memory(|m| m.copy_out(ptr, &raw)).map(|_| 0)
 }
 
 fn server(me: &Task, fd: u64) -> Result<Arc<ServerEnd>, Errno> {
@@ -228,12 +246,14 @@ fn offset(ptr: u64, at: usize) -> Result<u64, Errno> {
 
 /// Move `len` bytes in chunks. Stops early on a short transfer; an error after
 /// some progress reports the progress.
-fn transfer(len: u64, once: bool, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>) -> Result<u64, Errno> {
+fn transfer(
+    len: u64, chunk: usize, once: bool, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<u64, Errno> {
     let len = len.min(i64::MAX as u64) as usize;
-    let mut buf = vec![0; len.min(CHUNK)];
+    let mut buf = vec![0; len.min(chunk)];
     let mut done = 0;
     while done < len {
-        let want = (len - done).min(CHUNK);
+        let want = (len - done).min(chunk);
         match step(done, &mut buf[..want]) {
             Ok(n) => {
                 done += n;
