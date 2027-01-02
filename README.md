@@ -218,7 +218,7 @@ A good reading order: `main.rs`, `arch/boot.s`, `mm/`, `sched.rs`, `syscall.rs`,
 | Area | Decision |
 |---|---|
 | Starting | By our own UEFI loader, or by any Multiboot 1 loader such as GRUB or QEMU's `-kernel`. Both end in `boot.s` and fill in the same `BootInfo` |
-| Kernel type | Hybrid: disk, keyboard and mouse drivers and the desktop are processes; the serial console, timer and file systems are in the kernel |
+| Kernel type | Hybrid: disk, keyboard, mouse and network drivers, TCP/IP and the desktop are processes; the serial console, timer and file systems are in the kernel |
 | Isolation | One address space per process. No page is both writable and executable. Kernel code is read-only |
 | User pointers | Never followed directly. The kernel checks the process's page tables, then uses its own mapping |
 | Memory | Pages are allocated on first touch, under a limit per process |
@@ -279,6 +279,24 @@ faster, but a panic there stops the system.
 What isolation costs: in the emulator, disk writes take two to three times as
 long as with the same driver inside the kernel.
 
+## Network
+
+`net/` has the protocols: ARP, IPv4, ICMP echo, UDP, TCP, DHCP and DNS. It knows
+neither a clock nor a card, so that its tests can connect two of them on your
+computer through a network that loses, repeats, reorders and damages packets.
+`system/net/` is the program that `init` starts to connect it with the driver and
+with programs. Connections survive when the driver ends and starts again; if
+the server itself ends, they are lost.
+
+Programs use `user::network`: `TcpStream`, `TcpListener`, `UdpSocket`, `resolve`.
+Every wait has a time limit, and `poll` can wait for sockets and windows together.
+A program can have 16 sockets, all together 52. The messages are in
+`abi::sockets`. 127.0.0.1 works without a card, too.
+
+The address comes from DHCP only. Packets that arrive in fragments are dropped.
+On processors without a random number generator (before about 2012), sequence
+numbers and the like are only as hard to guess as the exact time of the start.
+
 ## What it does not do yet
 
 - **One CPU core.** The locks in `sync.rs` depend on this.
@@ -288,9 +306,9 @@ long as with the same driver inside the kernel.
 - 4 GiB of RAM at most. No ACPI. Disks need sectors of 512 bytes.
 - Sound plays only through cards of the kind Intel HD Audio, on loudspeakers,
   headphones or the line output. No recording, and nothing over HDMI or USB.
-- No TCP/IP yet. Programs can send and receive raw frames through a few of Intel's
-  wired network cards (`system/ethernet/`, `abi::net`). Those built into most
-  recent Intel PCs, such as the I219, are not among them.
+- Only a few of Intel's wired network cards work. Those built into most recent
+  Intel PCs, such as the I219, are not among them. No Wi-Fi, IPv6 or encryption
+  (TLS). Any program can use the network.
 - USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
   have had since about 2015. Older ones work if the BIOS presents the keyboard
   and mouse as PS/2. Tablets and touchpads that report positions are ignored.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "apps/*", "boot", "canvas", "cfs", "esp", "font", "kernel", "package", "picture", "seiva", "system/*", "tools/*", "user"]
+members = ["abi", "apps/*", "boot", "canvas", "cfs", "esp", "font", "kernel", "net", "package", "picture", "seiva", "system/*", "tools/*", "user"]
 # What a plain `cargo build` makes: the system itself
 default-members = ["kernel", "system/*", "user"]
 

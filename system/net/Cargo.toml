@@ -1,0 +1,16 @@
+[package]
+name = "net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "net"
+test = false
+bench = false
+
+[dependencies]
+user = { path = "../../user" }
+netstack = { path = "../../net" }
+package = { path = "../../package" }

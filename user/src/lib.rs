@@ -7,6 +7,7 @@ pub mod audio;
 pub mod cd;
 pub mod driver;
 mod heap;
+pub mod network;
 pub mod ui;
 
 pub use abi::*;
