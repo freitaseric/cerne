@@ -20,10 +20,11 @@ Atualizado pela sessão que coordena os agentes.
 | F3 | Na `main`, PR #11 |
 | 2 | Na `main`, PR #12 |
 | 3 | Na `main`, PR #15 |
+| 4 | Na `main`, PR #17. Falta testar num PC de verdade |
 | 5 | Na `main`, PR #16. Falta testar num PC de verdade |
 | 9 | Na `main`, PR #14 |
 | 10 | Na `main`, PR #13 |
-| 4, 6, 8, 11, 13 | Em andamento |
+| 6, 8, 11, 13 | Em andamento |
 | Demais | Na fila |
 
 ## Como rodar os agentes
