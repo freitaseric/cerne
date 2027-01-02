@@ -144,8 +144,9 @@ fn child(args: &str) -> i64 {
             "sse" => return sse(n),
             "disk-stress" => return disk_stress(),
             "disk-writer" => return disk_writer(),
-            "install-disk" => {
-                println!("{:?}", install_disk(&args["install-disk ".len()..]));
+            "install-disk" | "prepare-disk" => {
+                let name = args[what.len()..].trim_start();
+                println!("{:?}", if what == "install-disk" { install_disk(name) } else { prepare_disk(name) });
                 return 0;
             }
             "checksum" => return checksum(&args["checksum ".len()..]),
