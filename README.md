@@ -25,11 +25,11 @@ back. Files in `/disk` are kept in `build/disk.img`.
 ## In a virtual machine
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
-EFI), at least 64 MB of memory, a hard disk that is **IDE** or **NVMe**, a CD
-drive that is **IDE**, and a mouse that is **PS/2** or on a **USB 3** (xHCI)
-controller. Start it from the .iso. The system itself is not installed: it always
-starts from the disc, and `/disk` keeps your files and applications. On first use,
-open Apps > Installer, which sets up the empty disk.
+EFI), at least 64 MB of memory, a hard disk that is **IDE**, **SATA** (AHCI) or
+**NVMe**, a CD drive that is **IDE** or **SATA**, and a mouse that is **PS/2** or
+on a **USB 3** (xHCI) controller. Start it from the .iso. The system itself is not
+installed: it always starts from the disc, and `/disk` keeps your files and
+applications. On first use, open Apps > Installer, which sets up the empty disk.
 
 Tested with QEMU only.
 
@@ -226,8 +226,7 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, AHCI (SATA), network or sound. NVMe disks need
-  sectors of 512 bytes.
+- 4 GiB of RAM at most. No ACPI, network or sound. Disks need sectors of 512 bytes.
 - USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
   have had since about 2015. Older ones work if the BIOS presents the keyboard
   and mouse as PS/2. Tablets and touchpads that report positions are ignored.

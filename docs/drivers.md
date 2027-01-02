@@ -89,7 +89,7 @@ fn main(args: &str) -> i64 {
    each page. Addresses are below 4 GiB today; program the upper half anyway.
 5. Be ready to die at any point. Nothing is saved between instances.
 6. A `Block` driver must answer within 15 seconds, or it is killed and the request
-   repeated; in test mode 1.5. Its units are 0 to 3 (`block::UNITS`): a disk
+   repeated; in test mode 1.5. Its units are 0 to 31 (`block::UNITS`): a disk
    must have the same one in every instance, or data ends up on the wrong disk.
    So do not move the others up when one cannot be used. After 5 failures in a
    row without an answered request, the kernel gives up.

@@ -784,7 +784,7 @@ fn disk_driver() -> [u64; 3] {
     let text = core::str::from_utf8(&buf[..n]).unwrap();
     // The machine has an IDE controller even if its disk is on another.
     let find = |name: &str| text.lines().find(|l| l.strip_prefix("process ").is_some_and(|l| l.starts_with(name)));
-    let line = find("nvme running").or(find("ide running")).expect("no driver process");
+    let line = find("nvme running").or(find("ahci running")).or(find("ide running")).expect("no driver process");
     ["pid ", "starts ", "interrupts "]
         .map(|key| line.split(key).nth(1).unwrap().split(' ').next().unwrap().parse().unwrap())
 }
