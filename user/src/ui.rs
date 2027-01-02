@@ -102,3 +102,47 @@ impl Window {
         event
     }
 }
+
+/// Requests for programs that change their size or have menus. The desktop may
+/// not know all of them yet, and then the window stays as it is.
+impl Window {
+    /// The answer to `Event::Resize`. The window has new, empty pixels then, so
+    /// draw it again.
+    pub fn resize(&mut self, w: i32, h: i32) -> Result<()> {
+        let bytes = w as u64 * h as u64 * 4;
+        let memory = create_memory(bytes)?;
+        let result = map_memory(memory, bytes).and_then(|new| {
+            let sent = self.request(gui::RESIZE, [w as u64, h as u64], "", memory);
+            if sent.is_err() {
+                let _ = unsafe { unmap_memory(new) };
+            }
+            sent.map(|_| new)
+        });
+        close(memory)?;
+        let new = unsafe { core::slice::from_raw_parts_mut(result? as *mut u32, (w * h) as usize) };
+        let old = core::mem::replace(&mut self.pixels, new);
+        (self.w, self.h) = (w, h);
+        unsafe { unmap_memory(old.as_mut_ptr() as *mut u8) }
+    }
+    /// `menus` is in the form that `gui::MENU` describes.
+    pub fn set_menus(&self, menus: &str) -> Result<()> {
+        if menus.len() > MAX_MESSAGE {
+            return Err(Errno::TooBig);
+        }
+        self.request(gui::MENU, [0; 2], menus, NO_HANDLE)
+    }
+    /// One of `gui::shape`
+    pub fn set_pointer(&self, shape: u64) -> Result<()> {
+        self.request(gui::POINTER, [shape, 0], "", NO_HANDLE)
+    }
+    fn request(&self, op: u32, [a, b]: [u64; 2], text: &str, handle: u64) -> Result<()> {
+        let mut data = String::from(text).into_bytes();
+        let len = data.len();
+        let mut m = message(op, [self.id, a, b], &mut data, len);
+        m.handles[0] = handle;
+        if call(self.server, &mut m, FOREVER).is_err() {
+            exit(0); // the desktop is gone
+        }
+        if m.op == 0 { Ok(()) } else { Err(Errno::from_raw(m.op as i64).unwrap_or(Errno::Invalid)) }
+    }
+}
