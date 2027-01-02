@@ -3,7 +3,7 @@ Run through ./run.sh test. Arguments, for tests of other hardware: the disk imag
 the driver of keyboard and mouse, options for QEMU."""
 import os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
-from qemu import GREEN, Machine
+from qemu import ACTIVE_BAR, Machine
 
 DISK, INPUT, *OPTIONS = sys.argv[1:] or ["build/desktop.img", "ps2"]
 PICTURE, FAILURE = DISK.replace(".img", ".ppm"), DISK.replace(".img", "-failure.ppm")
@@ -35,11 +35,11 @@ try:
     m.top("/disk/nota.txt - Editor")
     before = m.start("Calculator")
     m.type("1,5*4\n")
-    m.drag(before.x + 40, before.y - 12, 90, 60)
+    m.drag(before.x + 100, before.y - 12, 90, 60)
     after = m.top("Calculator")
     check((after.x, after.y) == (before.x + 90, before.y + 60), "windows can be moved")
     bar = (after.x + after.w - 40, after.y - 20)
-    m.until(lambda: m.pixel(*bar) == GREEN, "the title bar shows who has the keyboard")
+    m.until(lambda: m.pixel(*bar) == ACTIVE_BAR, "the title bar shows who has the keyboard")
     m.key("alt", "f4")
     m.top("/disk/nota.txt - Editor")
     print("ok  the next window gets the keyboard")

@@ -100,6 +100,16 @@ numbered!(Sys: u64 {
     /// a device to read and write. Only for drivers of PCI devices, others get
     /// `Denied`. See `driver`.
     DmaAddress = 34,
+    /// (path, path_len, new path, its length): move a file or directory within
+    /// a file system; between two, `OtherFileSystem`. A file replaces a file of
+    /// the new name, at once, even if the power fails; otherwise `Exists`.
+    /// `Busy` if the file to replace is open. `Invalid` for a directory into
+    /// itself.
+    Rename = 35,
+    /// (path, path_len, *mut FileInfo)
+    FileInfo = 36,
+    /// (path, path_len, *mut DiskInfo): about the file system that holds the path
+    DiskInfo = 37,
 });
 
 numbered!(Errno: i64 {
@@ -130,6 +140,8 @@ numbered!(Errno: i64 {
     Interrupted = 21,
     /// There is no room right now.
     Full = 22,
+    /// The two paths are in different file systems; copy the file instead.
+    OtherFileSystem = 23,
 });
 
 pub const O_READ: u64 = 1;
@@ -167,6 +179,25 @@ pub struct DirEntry {
 
 impl DirEntry {
     pub const EMPTY: Self = Self { size: 0, is_dir: 0, name_len: 0, name: [0; NAME_MAX], _pad: [0; 3] };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileInfo {
+    pub size: u64,
+    /// When the contents last changed: seconds since 1970, in the time zone of
+    /// /dev/clock. 0 if unknown, as for everything that is not on a disk.
+    pub modified: u64,
+    pub is_dir: u8,
+    pub _pad: [u8; 7],
+}
+
+/// In bytes
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiskInfo {
+    pub total: u64,
+    pub free: u64,
 }
 
 /// What `Call`, `Receive` and `Reply` point to.

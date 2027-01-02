@@ -11,6 +11,8 @@ cat <file>        print a file (try /sys/tasks, /sys/memory, /sys/devices)
 write <file> <text>
 rm <path>         remove a file or an empty directory
 mkdir <dir>
+mv <from> <to>    rename or move; replaces a file called <to>
+info <path>       size, time of the last change, space on its disk
 kill <pid|name>   end a process; drivers are restarted
 <program> [args]  run a program from /bin; end with & to not wait for it
 clear             empty the screen
@@ -46,6 +48,8 @@ fn main(_: &str) -> i64 {
             "write" => write_file(rest),
             "rm" => unlink(rest),
             "mkdir" => mkdir(rest),
+            "mv" => rest.split_once(' ').ok_or(Errno::Invalid).and_then(|(from, to)| rename(from, to.trim())),
+            "info" => info(rest),
             "kill" => rest.parse().or_else(|_| find(rest)).and_then(kill),
             _ => run(command, rest),
         };
@@ -104,6 +108,13 @@ fn list(path: &str) -> Result<()> {
     })();
     close(fd)?;
     result
+}
+
+fn info(path: &str) -> Result<()> {
+    let (file, disk) = (file_info(path)?, disk_info(path)?);
+    println!("size {} modified {} directory {}", file.size, file.modified, file.is_dir);
+    println!("disk total {} free {}", disk.total, disk.free);
+    Ok(())
 }
 
 fn cat(path: &str) -> Result<()> {

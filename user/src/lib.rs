@@ -81,6 +81,22 @@ pub fn unlink(path: &str) -> Result<()> {
 pub fn mkdir(path: &str) -> Result<()> {
     syscall(Sys::Mkdir, [path.as_ptr() as u64, path.len() as u64, 0, 0]).map(drop)
 }
+/// Move a file or directory within a file system. Replaces a file at `to`, and
+/// even a power cut leaves either the old one or the new one there.
+pub fn rename(from: &str, to: &str) -> Result<()> {
+    syscall(Sys::Rename, [from.as_ptr() as u64, from.len() as u64, to.as_ptr() as u64, to.len() as u64]).map(drop)
+}
+pub fn file_info(path: &str) -> Result<FileInfo> {
+    let mut info = FileInfo::default();
+    syscall(Sys::FileInfo, [path.as_ptr() as u64, path.len() as u64, &raw mut info as u64, 0])?;
+    Ok(info)
+}
+/// Total and free bytes of the file system that holds `path`
+pub fn disk_info(path: &str) -> Result<DiskInfo> {
+    let mut info = DiskInfo::default();
+    syscall(Sys::DiskInfo, [path.as_ptr() as u64, path.len() as u64, &raw mut info as u64, 0])?;
+    Ok(info)
+}
 pub fn read_dir(fd: u64) -> Result<Option<DirEntry>> {
     let mut e = DirEntry::EMPTY;
     let n = syscall(Sys::ReadDir, [fd, &raw mut e as u64, 0, 0])?;
