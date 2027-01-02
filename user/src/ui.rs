@@ -100,6 +100,13 @@ impl Window {
     pub fn set_pointer(&self, shape: u64) {
         let _ = self.ask(gui::POINTER, [shape, 0], NO_HANDLE, &mut [], 0);
     }
+    /// `menus` is in the form that `gui::MENU` describes.
+    pub fn set_menus(&self, menus: &str) -> Result<()> {
+        if menus.len() > MAX_MESSAGE {
+            return Err(Errno::TooBig);
+        }
+        self.ask(gui::MENU, [0; 2], NO_HANDLE, &mut String::from(menus).into_bytes(), menus.len()).map(drop)
+    }
     pub fn set_title(&self, title: &str) {
         self.tell(gui::TITLE, title);
     }

@@ -4,10 +4,10 @@
 //!
 //! Messages from the application go over its standard output, which it may
 //! also print to: MAGIC, a kind, a length, and that many bytes. To it, over its
-//! standard input, go the state once and then events of 9 bytes.
+//! standard input, go the state once and then events, as in `abi::gui`.
 use super::pc::density;
-use super::Platform;
-use abi::gui::Event;
+use super::{Platform, System};
+use abi::gui::{Event, EVENT_SIZE};
 use canvas::Canvas;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -19,52 +19,12 @@ const MAGIC: &[u8; 4] = b"\0SV\x01";
 const FRAME: u8 = b'F';
 const STATE: u8 = b'S';
 
-fn encode(event: Event) -> [u8; 9] {
-    let mut b = [0; 9];
-    let mut point = |kind, x: i16, y: i16| {
-        b[0] = kind;
-        b[1..3].copy_from_slice(&x.to_le_bytes());
-        b[3..5].copy_from_slice(&y.to_le_bytes());
-    };
-    match event {
-        Event::Down { x, y } => point(1, x, y),
-        Event::Up { x, y } => point(2, x, y),
-        Event::Drag { x, y } => point(3, x, y),
-        Event::Wheel { by, x, y } => {
-            point(4, x, y);
-            b[5..7].copy_from_slice(&(by as i16).to_le_bytes());
-        }
-        Event::Key { code, ch, mods } => {
-            b[0] = 5;
-            b[1..3].copy_from_slice(&code.to_le_bytes());
-            b[3..7].copy_from_slice(&ch.map_or(u32::MAX, u32::from).to_le_bytes());
-            b[7..9].copy_from_slice(&mods.to_le_bytes());
-        }
-        _ => {}
-    }
-    b
-}
-fn decode(b: [u8; 9]) -> Option<Event> {
-    let short = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]);
-    let (x, y) = (short(1), short(3));
-    Some(match b[0] {
-        1 => Event::Down { x, y },
-        2 => Event::Up { x, y },
-        3 => Event::Drag { x, y },
-        4 => Event::Wheel { by: short(5) as _, x, y },
-        5 => Event::Key {
-            code: short(1) as u16,
-            ch: char::from_u32(u32::from_le_bytes([b[3], b[4], b[5], b[6]])),
-            mods: short(7) as u16,
-        },
-        _ => return None,
-    })
-}
-
 // --- The application's side
 
 pub(crate) struct Remote {
     size: (i32, i32),
+    resizable: bool,
+    clipboard: String,
     pixels: Vec<u32>,
     events: Receiver<Event>,
     state: Vec<u8>,
@@ -87,7 +47,7 @@ fn send(kind: u8, data: &[u8]) {
 }
 
 impl Remote {
-    pub fn new(w: i32, h: i32) -> Self {
+    pub fn new((w, h): (i32, i32), resizable: bool) -> Self {
         let mut input = io::stdin().lock();
         let mut length = [0; 4];
         let mut state = Vec::new();
@@ -97,20 +57,38 @@ impl Remote {
         let (to, events) = channel();
         std::thread::spawn(move || {
             let mut input = io::stdin().lock();
-            let mut b = [0; 9];
+            let mut b = [0; EVENT_SIZE];
             while input.read_exact(&mut b).is_ok() {
-                if decode(b).is_some_and(|e| to.send(e).is_err()) {
+                if Event::from_bytes(b).is_some_and(|e| to.send(e).is_err()) {
                     break;
                 }
             }
         });
-        Self { size: (w, h), pixels: vec![0; (w * h * density() * density()) as usize], events, state, sent: Vec::new(), started: Instant::now() }
+        let pixels = vec![0; (w * h * density() * density()) as usize];
+        Self { size: (w, h), resizable, clipboard: String::new(), pixels, events, state, sent: Vec::new(), started: Instant::now() }
     }
 }
 
+// shortcut: a title that the application sets and the shape of the pointer do
+// not reach the window in this mode.
+impl System for Remote {
+    fn copy(&mut self, text: &str) -> bool {
+        self.clipboard = text.into();
+        true
+    }
+    fn paste(&mut self) -> String {
+        self.clipboard.clone()
+    }
+}
 impl Platform for Remote {
     fn size(&self) -> (i32, i32) {
         self.size
+    }
+    fn resize(&mut self, w: i32, h: i32) {
+        if self.resizable {
+            self.size = (w, h);
+            self.pixels = vec![0; (w * h * density() * density()) as usize];
+        }
     }
     fn canvas(&mut self) -> Canvas<'_> {
         Canvas::scaled(&mut self.pixels, self.size.0, self.size.1, density())
@@ -181,7 +159,7 @@ struct App {
     messages: Receiver<(u8, Vec<u8>)>,
 }
 impl App {
-    fn start(program: &std::path::Path, state: &[u8]) -> io::Result<App> {
+    fn start(program: &std::path::Path, state: &[u8], (w, h): (i32, i32)) -> io::Result<App> {
         let mut child = Command::new(program)
             .args(std::env::args_os().skip(1))
             .env(CHILD, "1")
@@ -191,6 +169,7 @@ impl App {
         let input = child.stdin.as_mut().expect("piped");
         input.write_all(&(state.len() as u32).to_le_bytes())?;
         input.write_all(state)?;
+        input.write_all(&Event::Resize { w: w as u16, h: h as u16 }.to_bytes())?;
         let output = child.stdout.take().expect("piped");
         let (to, messages) = channel();
         std::thread::spawn(move || receive(output, |kind, data| to.send((kind, data)).is_ok(), &mut io::stdout()));
@@ -202,16 +181,16 @@ impl App {
     }
 }
 
-pub(crate) fn host(window: &mut impl Platform) {
+pub(crate) fn host(window: &mut impl Platform, resizable: bool) {
     let program = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => return eprintln!("hot reload: {e}"),
     };
     let modified = || std::fs::metadata(&program).and_then(|m| m.modified()).ok();
-    let start = |state: &[u8]| App::start(&program, state).map_err(|e| eprintln!("hot reload: {e}")).ok();
+    let start = |state: &[u8], size| App::start(&program, state, size).map_err(|e| eprintln!("hot reload: {e}")).ok();
     let (mut loaded, mut seen): (Option<SystemTime>, _) = (modified(), None);
     let mut state = Vec::new();
-    let mut app = start(&state);
+    let mut app = start(&state, window.size());
     let mut checked = Instant::now();
     loop {
         if let Some(a) = &mut app {
@@ -226,13 +205,14 @@ pub(crate) fn host(window: &mut impl Platform) {
             if let Some(data) = frame {
                 let mut canvas = window.canvas();
                 let (w, h) = (canvas.clip.w, canvas.clip.h);
-                // shortcut: a new window size in app! needs ./app.sh dev again.
+                // shortcut: a new window size in app! needs ./app.sh dev again. A
+                // window that can be resized gets a picture of its size soon.
                 if data.len() == (w * h * canvas.scale() * canvas.scale()) as usize * 4 {
                     let pixels: Vec<u32> = data.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
                     // SAFETY: `pixels` holds as many as the canvas has.
                     unsafe { canvas.copy(canvas::rect(0, 0, w, h), pixels.as_ptr()) };
                     window.present();
-                } else {
+                } else if !resizable {
                     eprintln!("hot reload: the window has another size now; start again");
                 }
             }
@@ -251,8 +231,11 @@ pub(crate) fn host(window: &mut impl Platform) {
                 app.map(App::stop);
                 return;
             }
+            if let Event::Resize { w, h } = event {
+                window.resize(w as i32, h as i32);
+            }
             if let Some(input) = app.as_mut().and_then(|a| a.child.stdin.as_mut()) {
-                let _ = input.write_all(&encode(event));
+                let _ = input.write_all(&event.to_bytes());
             }
         }
         if checked.elapsed() >= Duration::from_millis(200) {
@@ -262,7 +245,7 @@ pub(crate) fn host(window: &mut impl Platform) {
             if now.is_some() && now != loaded && now == seen {
                 loaded = now;
                 app.take().map(App::stop);
-                app = start(&state);
+                app = start(&state, window.size());
                 eprintln!("hot reload: done");
             }
             seen = now;
@@ -277,8 +260,8 @@ mod tests {
     #[test]
     fn events_survive_the_pipe() {
         let key = Event::Key { code: 0xD3, ch: Some('ç'), mods: 3 };
-        for e in [Event::Down { x: -1, y: 700 }, Event::Wheel { by: -1, x: 2, y: 3 }, key] {
-            assert_eq!(format!("{:?}", decode(encode(e)).unwrap()), format!("{e:?}"));
+        for e in [Event::Down { x: -1, y: 700 }, Event::Wheel { by: -1, x: 2, y: 3 }, Event::Resize { w: 9, h: 700 }, key] {
+            assert_eq!(format!("{:?}", Event::from_bytes(e.to_bytes()).unwrap()), format!("{e:?}"));
         }
     }
 
