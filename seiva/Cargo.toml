@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 canvas = { path = "../canvas" }
 abi = { path = "../abi" }
+picture = { path = "../picture" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 user = { path = "../user" }

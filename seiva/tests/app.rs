@@ -158,10 +158,10 @@ fn the_layout_follows_the_window() {
     assert_eq!(w.texts(), ["300x200", "bottom"]);
     w.resize(500, 400);
     assert_eq!(w.texts(), ["side", "500x400", "bottom"]);
-    assert_eq!(w.find("bottom"), Some((100, 384, 48, 16)));
+    assert_eq!(w.find("bottom"), Some((100, 384, style::BODY.width("bottom"), 16)));
     assert_eq!(w.pixels().len(), 500 * 400);
     w.resize(120, 50);
-    assert_eq!(w.find("bottom"), Some((0, 34, 48, 16)));
+    assert_eq!(w.find("bottom"), Some((0, 34, style::BODY.width("bottom"), 16)));
 }
 
 thread_local!(static COMPOSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });

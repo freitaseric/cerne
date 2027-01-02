@@ -829,7 +829,8 @@ fn windows_with_menus(name: &str) -> i64 {
     }
 }
 
-/// Run by tests/features/dock.py: as if so many applications were installed
+/// Run by tests/features/dock.py and appearance.py: as if so many applications
+/// were installed. The first one has an icon, and that of the second is damaged.
 fn install_copies(n: u64) -> i64 {
     let program = read_file("/bin/calculator", 1 << 20).unwrap();
     mkdir("/disk/apps").unwrap();
@@ -840,6 +841,9 @@ fn install_copies(n: u64) -> i64 {
         write_file(&format!("{dir}/b/copy{i}"), &program).unwrap();
         write_file(&format!("{dir}/manifest"), format!("name = Copy {i}\nslot = b\n").as_bytes()).unwrap();
     }
+    let icon = picture::encode(64, 64, &[0xD01060; 64 * 64], false);
+    write_file("/disk/apps/copy10/b/icon.png", &icon).unwrap();
+    write_file("/disk/apps/copy11/b/icon.png", &icon[..icon.len() / 2]).unwrap();
     0
 }
 

@@ -346,6 +346,10 @@ name = "package"
 version = "0.1.0"
 
 [[package]]
+name = "picture"
+version = "0.1.0"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -432,6 +436,7 @@ dependencies = [
  "abi",
  "canvas",
  "minifb",
+ "picture",
  "user",
 ]
 
@@ -538,6 +543,7 @@ dependencies = [
  "abi",
  "canvas",
  "package",
+ "picture",
 ]
 
 [[package]]

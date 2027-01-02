@@ -17,7 +17,7 @@ mod programs;
 mod windows;
 
 use alloc::{format, string::String, vec, vec::Vec};
-use dock::Tile;
+use dock::{Icon, Tile};
 use keymap::Keymap;
 use menu::Menu;
 use programs::Program;
@@ -68,6 +68,7 @@ struct Desktop {
     bar_of: Option<u64>,
     /// The Dock's icons, and the label of the one under the pointer
     tiles: Vec<Tile>,
+    icons: Vec<Icon>,
     tip: Option<(Rect, String)>,
     pins: Vec<Program>,
     /// What processes run that were started here, the latest first
@@ -114,6 +115,7 @@ fn main(_: &str) -> i64 {
         titles: Vec::new(),
         bar_of: None,
         tiles: Vec::new(),
+        icons: Vec::new(),
         tip: None,
         pins: dock::read_pins(),
         started: Vec::new(),
