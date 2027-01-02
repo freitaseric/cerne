@@ -25,7 +25,7 @@ def boot(*devices, **options):
 def run(m, command, *expected):
     m.serial(f"{command}\r")
     for what in expected:
-        m.wait_for(f"ok  {what}", 60)
+        m.wait_for(f"ok  {what}", 300)  # the clock of the machine stops while it has to wait for ours
         print("ok ", what)
 
 
