@@ -54,7 +54,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p package -p seiva -p tarefas --target "$(${RUSTC:-rustc} -vV | sed -n 's/^host: //p')"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p package -p seiva -p tarefas --target "$(${RUSTC:-rustc} -vV | sed -n 's/^host: //p')"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         ./app.sh package tarefas
