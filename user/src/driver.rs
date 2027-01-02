@@ -1,8 +1,9 @@
 //! For drivers of PCI devices: registers, DMA, interrupts and requests.
 //! docs/drivers.md has a complete example; `abi::driver` is the contract.
-use crate::{create_memory, close, dma_address, map_memory, poll, receive, reply, wait_interrupt};
-use abi::{Errno, Message, PollItem, DRIVER_FD, MAX_MESSAGE, NO_HANDLE};
-use alloc::vec::Vec;
+use crate::{create_memory, close, dma_address, map_memory, message, poll, receive, reply, wait_interrupt};
+use abi::{block, Errno, Message, PollItem, DRIVER_FD, FOREVER, MAX_MESSAGE, NO_HANDLE};
+use alloc::{vec, vec::Vec};
+use core::arch::asm;
 use core::sync::atomic::{compiler_fence, Ordering::SeqCst};
 
 type Result<T> = core::result::Result<T, Errno>;
@@ -158,4 +159,69 @@ pub fn answer(token: u64, result: Result<[u64; 3]>, data: &[u8]) -> Result<()> {
     };
     let (len, handles) = (data.len() as u64, [NO_HANDLE; 2]);
     reply(DRIVER_FD, token, &Message { op, attempt: 0, args, data: data.as_ptr() as u64, len, capacity: 0, handles, accept: 0, sender: 0 })
+}
+
+/// The disks of a controller, for `serve_disks`. Sectors have 512 bytes, and a
+/// transfer has `MAX_MESSAGE` bytes at most. An error is for what the disk
+/// refuses; a controller that does not respond is a reason to panic.
+pub trait Disks {
+    /// (size in sectors, is a CD drive). The size is 0 if there is no such unit,
+    /// or no disc in it.
+    fn info(&mut self, unit: usize) -> (u64, bool);
+    fn read(&mut self, unit: usize, sector: u64, out: &mut [u8]) -> Result<()>;
+    fn write(&mut self, unit: usize, sector: u64, data: &[u8]) -> Result<()>;
+    /// Return once all earlier writes would survive a power cut.
+    fn flush(&mut self, unit: usize) -> Result<()>;
+}
+
+/// Answer the requests of `abi::block`, one at a time.
+pub fn serve_disks(device: &Device, mut disks: impl Disks) -> ! {
+    let mut buf = vec![0; MAX_MESSAGE];
+    loop {
+        let mut m = message(0, [0; 3], &mut buf, 0);
+        let Ok(token) = receive(DRIVER_FD, &mut m, FOREVER) else { continue };
+        let ([unit, sector, count], is_first) = (m.args, m.attempt == 0);
+        let unit = unit as usize;
+        let len = usize::try_from(count).ok().and_then(|n| n.checked_mul(512)).unwrap_or(0);
+        let fits = (1..=MAX_MESSAGE).contains(&len) && sector.checked_add(count).is_some();
+        let _ = match m.op {
+            block::INFO => {
+                let (sectors, is_cd) = disks.info(unit);
+                answer(token, Ok([sectors, is_cd as u64, 0]), &[])
+            }
+            block::READ if fits => match disks.read(unit, sector, &mut buf[..len]) {
+                Ok(()) => answer(token, Ok([0; 3]), &buf[..len]),
+                Err(e) => answer(token, Err(e), &[]),
+            },
+            block::WRITE if fits && m.len == len as u64 => {
+                let chaos = device.is_test() && is_first && buf.starts_with(b"CHAOS ");
+                // Fail with a part of it written
+                let part = if chaos { len.div_ceil(1024) * 512 } else { len };
+                let mut result = disks.write(unit, sector, &buf[..part]).map(|_| [count, 0, 0]);
+                if chaos {
+                    result = Ok([fail_on_purpose(&buf[6..16], count), 0, 0]);
+                }
+                answer(token, result, &[])
+            }
+            block::FLUSH => answer(token, disks.flush(unit).map(|_| [0; 3]), &[]),
+            _ => answer(token, Err(Errno::Invalid), &[]),
+        };
+    }
+}
+
+/// For the tests, in the middle of writing `count` sectors. Returns how many to
+/// claim as written.
+pub fn fail_on_purpose(how: &[u8], count: u64) -> u64 {
+    match how.split(|&b| b == 0).next().unwrap() {
+        b"panic" => panic!("asked to panic"),
+        b"hang" => loop {
+            core::hint::spin_loop();
+        },
+        b"wild" => unsafe { (0xFFFF_FFFF_8010_0000 as *mut u8).write_volatile(0) },
+        b"port" => unsafe { asm!("out dx, al", in("dx") 0x3F8u16, in("al") 0u8) }, // the console's
+        _ => return 12345, // not a possible answer
+    }
+    // The access should have ended us. Claim success, which the test will find
+    // to be a lie.
+    count
 }

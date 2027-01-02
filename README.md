@@ -25,11 +25,11 @@ back. Files in `/disk` are kept in `build/disk.img`.
 ## In a virtual machine
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
-EFI), at least 64 MB of memory, a hard disk and a CD drive that are both **IDE**,
-and a mouse that is **PS/2** or on a **USB 3** (xHCI) controller. Start it from
-the .iso. The system itself is not installed: it always starts from the disc, and
-`/disk` keeps your files and applications. On first use, open Apps > Installer,
-which sets up the empty disk.
+EFI), at least 64 MB of memory, a hard disk that is **IDE** or **NVMe**, a CD
+drive that is **IDE**, and a mouse that is **PS/2** or on a **USB 3** (xHCI)
+controller. Start it from the .iso. The system itself is not installed: it always
+starts from the disc, and `/disk` keeps your files and applications. On first use,
+open Apps > Installer, which sets up the empty disk.
 
 Tested with QEMU only.
 
@@ -93,19 +93,44 @@ fn content(ui: &mut Ui) {
 | `Column`, `Row`, `Box`, `Spacer` | `column`, `row`, `stack`, `spacer` |
 | `Text`, `Button`, `Checkbox`, `TextField` | `text`, `button`, `checkbox`, `text_field` |
 | `verticalScroll` | `scroll_column` |
+| `LazyColumn` | `list`, with rows of one height |
+| `TextFieldState` | `Document`, shown by `text_area` |
+| `BoxWithConstraints` | `ui.window_size()` |
 | `key(id) { }` | `ui.key(id, \|ui\| ...)` |
 | `LaunchedEffect(key) { }` | `ui.launched_effect(key, \|\| ...)`, without coroutines |
 | a loop with `delay` | `ui.every(ms, \|\| ...)` |
 
 The same source runs on Cerne, Linux, Windows and macOS. There is no Android,
-iOS or web support, and no images. Text is set in JetBrains Mono, smoothed, in
+iOS or web support. Text is set in JetBrains Mono, smoothed, in
 multiples of one size. On macOS the window is drawn at twice the density;
 `SEIVA_SCALE` overrides that. `apps/tarefas` is a complete example with saved data and a
 test; `apps/vitrine` shows everything below.
 
 **Components**, besides those above: buttons (`tonal_button`, `text_button`,
 `fab`), `chip`, `switch`, `radio`, `slider`, `progress`, `spinner`, `card`,
-`grid`, `list_item`, `top_bar`, `tabs`, `nav_bar`, `dialog`, `snackbar`.
+`grid`, `list_item`, `top_bar`, `tabs`, `nav_bar`, `dialog`, `snackbar`, `image`.
+`ask` is a dialog with answers to choose from, `prompt` one that asks for a text.
+
+**Text.** Fields and text areas have selection, clipboard and undo by
+themselves. The application keeps what is in a `text_area` as a
+`State<Document>`, which can `find`, `select`, `insert` and `undo`; its `version`
+tells whether there is something to save. Lines are not wrapped.
+
+**Menus and keys.** `ui.menu("File", |m| m.item("Save", "Ctrl+S", save))` declares a
+menu, and `ui.shortcut("F5", reload)` a key without one. For items such as Copy,
+`seiva::edit(Edit::Copy)` acts on the text that has the keyboard.
+`Modifier::context_menu` opens a menu with the right mouse button. What has the
+keyboard gets keys first, and while a dialog is open nothing else does. The
+desktop shows no menu bar yet, nor does the window on a PC; the keys work anyway.
+
+**Lists.** `ui.list` composes only the rows in view, so any number will do. The
+application keeps which one is selected; `on_double_click`, `on_key` and
+`context_menu` of its modifier are for opening it.
+
+**Windows.** With `min_size: (w, h)` in `app!` the user can change the size. The
+desktop does not offer that yet. `ui.window_title` changes the title,
+`ui.on_close` is asked instead of closing (end with `seiva::quit()`), and
+`ui.on_settings_changed` tells of new system settings.
 
 **Looks.** `ui.set_theme` takes `Theme::LIGHT` or `Theme::DARK` (Material
 Design 3), `Theme::CERNE` (the default, like the desktop) or one of your own.
@@ -183,7 +208,7 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `system/usb`. It gets the device's registers as memory,
+in `system/`, such as `nvme` or `usb`. It gets the device's registers as memory,
 DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
 with an example. When such a driver ends, the kernel first cuts the device off
 from memory, and only then frees the pages it was using. But without an IOMMU, a
@@ -201,13 +226,14 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, NVMe, AHCI (SATA), network or sound.
+- 4 GiB of RAM at most. No ACPI, AHCI (SATA), network or sound. NVMe disks need
+  sectors of 512 bytes.
 - USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
   have had since about 2015. Older ones work if the BIOS presents the keyboard
   and mouse as PS/2. Tablets and touchpads that report positions are ignored.
-- No graphics acceleration. The resolution is fixed at boot. There is no undo
-  or text selection. Programs can use a clipboard (`Window::copy` and `paste`),
-  but none of those included does so yet. The font covers Western European
+- No graphics acceleration. The resolution is fixed at boot. Only
+  applications made with Seiva have text selection, undo and the clipboard; the
+  included Editor and Terminal do not. The font covers Western European
   languages only.
 - No users or file permissions, so any program can `kill` any other.
   Any program,

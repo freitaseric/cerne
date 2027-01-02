@@ -1,11 +1,23 @@
 //! What composable functions work with.
-use crate::layout::{Field, Kind, Node};
+use crate::layout::{Field, Kind, Node, Scrolled};
+use crate::menu::{Menu, Shortcut};
 use crate::runtime::Memory;
 use crate::state::{Effect, Handler, State};
-use crate::{Align, Arrange, Modifier, Saved, Theme};
+use crate::{Align, Arrange, Document, Modifier, Saved, Theme};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::panic::Location;
-use canvas::{Canvas, Rect};
+use canvas::{key, Canvas, Rect};
+
+/// What the application has asked for besides elements
+#[derive(Default)]
+pub(crate) struct Declared {
+    pub timers: Vec<(u64, u64, Handler)>,
+    pub menus: Vec<(String, Menu)>,
+    pub shortcuts: Vec<(Shortcut, Handler)>,
+    pub title: Option<String>,
+    pub on_close: Option<Handler>,
+    pub on_settings: Vec<Handler>,
+}
 
 /// The interface under construction.
 ///
@@ -20,12 +32,13 @@ pub struct Ui<'a> {
     scope: u64,
     pub(crate) theme: Theme,
     now: u64,
+    size: (i32, i32),
     /// Something is moving: compose again soon.
     pub(crate) animating: bool,
     counts: BTreeMap<u64, u32>,
     pub(crate) children: Vec<Node>,
     pub(crate) effects: Vec<Effect>,
-    pub(crate) timers: Vec<(u64, u64, Handler)>,
+    pub(crate) declared: Declared,
 }
 
 /// FNV-1a
@@ -34,8 +47,11 @@ fn hash(seed: u64, bytes: &[u8]) -> u64 {
 }
 
 impl<'a> Ui<'a> {
-    pub(crate) fn new(memory: &'a mut Memory, theme: Theme, now: u64) -> Self {
-        Self { memory, theme, now, scope: 0, animating: false, group: 0, counts: BTreeMap::new(), children: Vec::new(), effects: Vec::new(), timers: Vec::new() }
+    pub(crate) fn new(memory: &'a mut Memory, theme: Theme, now: u64, size: (i32, i32)) -> Self {
+        Self {
+            memory, theme, now, size, scope: 0, animating: false, group: 0, counts: BTreeMap::new(),
+            children: Vec::new(), effects: Vec::new(), declared: Declared::default(),
+        }
     }
     pub(crate) fn place(&mut self, at: &Location) -> u64 {
         let mut h = hash(self.group, at.file().as_bytes());
@@ -166,7 +182,28 @@ impl<'a> Ui<'a> {
     #[track_caller]
     pub fn every(&mut self, ms: u64, f: impl Fn() + 'static) {
         let place = self.place(Location::caller());
-        self.timers.push((place, ms.max(1), Rc::new(f)));
+        self.declared.timers.push((place, ms.max(1), Rc::new(f)));
+    }
+
+    // --- The window
+
+    /// Width and height of the window, for a layout that depends on them. They
+    /// change if `app!` has a `min_size`.
+    pub fn window_size(&self) -> (i32, i32) {
+        self.size
+    }
+    /// What the title bar says, instead of the title given to `app!`
+    pub fn window_title(&mut self, title: impl Into<String>) {
+        self.declared.title = Some(title.into());
+    }
+    /// Called instead of closing the window, such as to ask whether to save.
+    /// `seiva::quit` closes it.
+    pub fn on_close(&mut self, f: impl Fn() + 'static) {
+        self.declared.on_close = Some(Rc::new(f));
+    }
+    /// Called when settings of the system, such as the theme, have changed.
+    pub fn on_settings_changed(&mut self, f: impl Fn() + 'static) {
+        self.declared.on_settings.push(Rc::new(f));
     }
 
     // --- Layout
@@ -199,9 +236,79 @@ impl<'a> Ui<'a> {
     #[track_caller]
     pub fn scroll_column(&mut self, modifier: Modifier, content: impl FnOnce(&mut Ui)) {
         let key = self.place(Location::caller());
-        let offset = self.remember_at(key, || 0);
+        let offset = self.remember_at(key, Scrolled::default);
         let children = self.inside(key, content);
         self.add(key, modifier, Kind::Scroll(offset), children);
+    }
+    /// Rows to choose from, all `row_height` tall. There can be many: only those
+    /// in view are composed. Give it a height or a weight.
+    ///
+    /// Clicks and the arrow, page, Home and End keys select; `on_select` gets
+    /// None for a click below the last row. `modifier` can have a context menu,
+    /// `on_double_click`, and `on_key` for the other keys: all three find the
+    /// row they are about selected.
+    #[track_caller]
+    pub fn list(
+        &mut self, modifier: Modifier, count: usize, row_height: i32, selected: Option<usize>,
+        on_select: impl Fn(Option<usize>) + 'static, mut row: impl FnMut(&mut Ui, usize),
+    ) {
+        let key = self.place(Location::caller());
+        let scroll = self.remember_at(key, Scrolled::default);
+        let shown = self.remember_at(key ^ 1, || None);
+        let high = row_height.max(1);
+        let first = scroll.update_silently(|s| {
+            // Bring a new selection into view.
+            if s.view > 0 && shown.get() != selected {
+                if let Some(i) = selected {
+                    s.by = s.by.max((i as i32 + 1) * high - s.view).min(i as i32 * high);
+                }
+                shown.update_silently(|s| *s = selected);
+            }
+            (s.by / high) as usize
+        });
+        // The list cannot be taller than the window.
+        let last = count.min(first + (self.size.1 / high) as usize + 2);
+        let first = first.min(last);
+        let theme = self.theme;
+        let children = self.inside(key, |ui| {
+            let skip = |ui: &mut Ui, rows: usize| ui.column(Modifier::new().height(rows as i32 * high), |_| {});
+            skip(ui, first);
+            for i in first..last {
+                ui.key(i, |ui| {
+                    let mut m = Modifier::new().fill_width().height(high).padding_xy(12, 0).gap(8).align(Align::Center);
+                    m.lights_up = true;
+                    if selected == Some(i) {
+                        m = m.background(theme.secondary_container);
+                    }
+                    ui.row(m, |ui| row(ui, i));
+                });
+            }
+            skip(ui, count - last);
+        });
+
+        let on_select = Rc::new(on_select);
+        let by_key = on_select.clone();
+        let (top, other) = (modifier.padding[1], modifier.on_key.clone());
+        let m = modifier.gap(0).on_pointer(move |_, y, _, h| {
+            let i = (y.clamp(top, h.max(top + 1) - 1) - top + scroll.get().by) / high;
+            on_select(Some(i as usize).filter(|&i| i < count));
+        });
+        let m = m.on_key(move |code| {
+            let page = (scroll.get().view / high - 1).max(1) as usize;
+            let next = match (code, selected) {
+                (key::HOME, _) | (key::DOWN | key::PAGE_DOWN, None) => 0,
+                (key::END, _) | (key::UP | key::PAGE_UP, None) => usize::MAX,
+                (key::DOWN, Some(i)) => i + 1,
+                (key::UP, Some(i)) => i.saturating_sub(1),
+                (key::PAGE_DOWN, Some(i)) => i + page,
+                (key::PAGE_UP, Some(i)) => i.saturating_sub(page),
+                _ => return other.iter().for_each(|f| f(code)),
+            };
+            if count > 0 {
+                by_key(Some(next.min(count - 1)));
+            }
+        });
+        self.add(key, m, Kind::Scroll(scroll), children);
     }
     /// Empty space that pushes its neighbors apart
     #[track_caller]
@@ -278,7 +385,7 @@ impl<'a> Ui<'a> {
     /// show `value`, and store what `on_change` receives.
     #[track_caller]
     pub fn text_field(&mut self, modifier: Modifier, value: &str, hint: &str, on_change: impl Fn(String) + 'static) {
-        self.add_field(modifier, value, hint, Rc::new(on_change), None, Location::caller());
+        self.value_field(modifier, value, hint, Rc::new(on_change), None, Location::caller());
     }
     /// Like `text_field`, with something to do on Enter
     #[track_caller]
@@ -286,13 +393,27 @@ impl<'a> Ui<'a> {
         &mut self, modifier: Modifier, value: &str, hint: &str, on_change: impl Fn(String) + 'static,
         on_submit: impl Fn() + 'static,
     ) {
-        self.add_field(modifier, value, hint, Rc::new(on_change), Some(Rc::new(on_submit)), Location::caller());
+        self.value_field(modifier, value, hint, Rc::new(on_change), Some(Rc::new(on_submit)), Location::caller());
     }
-    fn add_field(
-        &mut self, mut m: Modifier, value: &str, hint: &str, on_change: Rc<dyn Fn(String)>,
+    fn value_field(
+        &mut self, m: Modifier, value: &str, hint: &str, on_change: Rc<dyn Fn(String)>,
         on_submit: Option<Handler>, at: &Location,
     ) {
         let key = self.place(at);
+        let document = self.remember_at(key, || Document::new(value));
+        document.update_silently(|d| d.sync(value));
+        let on_change = Some(on_change);
+        self.add_field(key, m, Field { document, hint: hint.into(), many_lines: false, on_change, on_submit });
+    }
+    /// Text of many lines, which can be long. Its state is a [`Document`], with
+    /// the selection and the history. Lines are not broken, so it scrolls in
+    /// both directions. Give it a height or a weight.
+    #[track_caller]
+    pub fn text_area(&mut self, modifier: Modifier, document: State<Document>, hint: &str) {
+        let key = self.place(Location::caller());
+        self.add_field(key, modifier, Field { document, hint: hint.into(), many_lines: true, on_change: None, on_submit: None });
+    }
+    pub(crate) fn add_field(&mut self, key: u64, mut m: Modifier, field: Field) {
         if m.padding == [0; 4] {
             m = m.padding_xy(8, 6);
         }
@@ -301,7 +422,6 @@ impl<'a> Ui<'a> {
         if m.radius == 0 {
             m.radius = self.theme.radius / 2;
         }
-        let field = Field { value: value.into(), hint: hint.into(), on_change, on_submit };
         self.add(key, m, Kind::Field(field), Vec::new());
     }
     /// `part` of `whole`, as a bar
