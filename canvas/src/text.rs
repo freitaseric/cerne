@@ -143,7 +143,7 @@ impl Canvas<'_> {
 
 // --- Glyphs. Drawing one from its outline takes a while, so they are kept.
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Key {
     face: Face,
     glyph: u8,
@@ -152,13 +152,20 @@ struct Key {
     /// How far right of a whole pixel it begins
     quarter: u8,
 }
+impl Key {
+    /// Different for every key, and never 0
+    fn number(&self) -> u64 {
+        (self.size as u64) << 32 | (self.face as u64) << 16 | (self.glyph as u64) << 8 | self.quarter as u64
+    }
+}
 
 /// Enough for a page of text in several styles, with letters up to size 22
 const SLOTS: usize = 512;
 const SLOT_PIXELS: usize = 480;
 
 struct Slot {
-    key: Option<Key>,
+    /// `Key::number`, or 0 if it is empty
+    key: u64,
     area: Rect,
     pixels: [u8; SLOT_PIXELS],
 }
@@ -172,7 +179,7 @@ unsafe impl Sync for Cache {}
 /// for what is used
 static CACHE: Cache = Cache {
     busy: AtomicBool::new(false),
-    slots: UnsafeCell::new([const { Slot { key: None, area: rect(0, 0, 0, 0), pixels: [0; SLOT_PIXELS] } }; SLOTS]),
+    slots: UnsafeCell::new([const { Slot { key: 0, area: rect(0, 0, 0, 0), pixels: [0; SLOT_PIXELS] } }; SLOTS]),
 };
 
 /// Call `f` with the glyph's pixels, 0 to 255 each, and the place of their
@@ -183,16 +190,16 @@ fn with_glyph(key: Key, mut f: impl FnMut(Rect, &[u8])) {
     if mine {
         let hash = (key.glyph as usize * 4 + key.quarter as usize) * 7 + key.size as usize * 131 + key.face as usize * 59;
         let slot = unsafe { &mut (*CACHE.slots.get())[hash % SLOTS] };
-        if slot.key != Some(key) {
+        if slot.key != key.number() {
             let area = glyph_area(key);
-            slot.key = None;
+            slot.key = 0;
             if (area.w * area.h) as usize <= SLOT_PIXELS {
                 slot.pixels.fill(0);
                 draw_glyph(key, area, |x, y, cover| slot.pixels[(y * area.w + x) as usize] = cover);
-                (slot.key, slot.area) = (Some(key), area);
+                (slot.key, slot.area) = (key.number(), area);
             }
         }
-        let kept = slot.key.is_some();
+        let kept = slot.key != 0;
         if kept {
             f(slot.area, &slot.pixels);
         }

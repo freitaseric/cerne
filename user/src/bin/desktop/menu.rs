@@ -7,7 +7,7 @@ use super::{
     Desktop,
 };
 use alloc::{format, string::String, vec, vec::Vec};
-use user::ui::{color, key, rect, text_width, Canvas, Event, Rect, CH};
+use user::ui::{color, key, rect, text_width, Canvas, Event, Rect, Style, BODY, STRONG};
 use user::*;
 
 pub const BAR_H: i32 = 26;
@@ -165,6 +165,11 @@ fn about(screen: Rect) -> Vec<Item> {
     ]
 }
 
+/// The second one is the name of the program.
+fn title_style(i: usize) -> Style {
+    if i == 1 { STRONG } else { BODY }
+}
+
 impl Desktop {
     pub fn bar(&self) -> Rect {
         rect(0, 0, self.screen.w, BAR_H)
@@ -205,8 +210,8 @@ impl Desktop {
     /// Show what has changed in the bar, and in the menu that is open there.
     pub fn update_bar(&mut self) {
         let (mut menus, mut x, end) = (self.bar_menus(), 6, self.clock_x() - 16);
-        let places = menus.iter().map(|(title, _)| {
-            let at = rect(x, 2, text_width(title) + 20, BAR_H - 4);
+        let places = menus.iter().enumerate().map(|(i, (title, _))| {
+            let at = rect(x, 2, title_style(i).width(title) + 20, BAR_H - 4);
             x += at.w;
             (at, title.clone())
         });
@@ -407,20 +412,17 @@ impl Desktop {
         }
         unsafe { c.stretch(bar, &color::PAPER, 1, 1, 225) };
         c.fill(rect(0, BAR_H - 1, bar.w, 1), 0x8FA39C);
-        let y = (BAR_H - CH) / 2;
         for (i, (at, title)) in self.titles.iter().enumerate() {
             let open = self.menu.as_ref().is_some_and(|m| m.bar == Some(i));
             if open {
                 c.round(*at, 5, color::ACCENT, 255, None);
             }
             let ink = if open { color::PAPER } else { color::INK };
-            c.text(at.x + 10, y, title, ink);
-            if i == 1 {
-                c.text(at.x + 11, y, title, ink); // bold: the program's name
-            }
+            c.centered(*at, title, &title_style(i), ink);
         }
         // Left of the clock is room for the state of the system.
-        c.text(self.clock_x(), y, &self.clock, color::INK);
+        let x = self.clock_x();
+        c.label(rect(x, 0, bar.w - x, BAR_H), &self.clock, &BODY, color::INK);
     }
 
     pub fn draw_menu(&self, c: &mut Canvas) {
@@ -448,9 +450,10 @@ impl Desktop {
                 _ if danger => color::DANGER,
                 _ => color::INK,
             };
-            let (y, right) = (r.y + (r.h - CH) / 2, r.x + r.w - 12 - text_width(&item.shortcut));
-            c.clipped(rect(r.x, r.y, right - r.x, r.h)).text(r.x + 12, y, &item.label, ink);
-            c.clipped(r).text(right, y, &item.shortcut, if chosen { ink } else { color::FAINT });
+            let (left, wide) = (r.x + 12, text_width(&item.shortcut));
+            let right = r.x + r.w - 12 - wide;
+            c.label(rect(left, r.y, right - left, r.h), &item.label, &BODY, ink);
+            c.label(rect(right, r.y, wide, r.h), &item.shortcut, &BODY, if chosen { ink } else { color::FAINT });
         }
         if menu.scrolls {
             let x = area.x + area.w / 2;

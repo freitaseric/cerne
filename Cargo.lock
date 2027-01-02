@@ -528,6 +528,7 @@ dependencies = [
  "abi",
  "canvas",
  "package",
+ "picture",
 ]
 
 [[package]]

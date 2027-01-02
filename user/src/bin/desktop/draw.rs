@@ -4,7 +4,7 @@ use super::{
     Desktop,
 };
 use user::gui::shape;
-use user::ui::{color, rect, text_width, Canvas, Rect, CH};
+use user::ui::{color, rect, Canvas, Rect, STRONG};
 
 /// Of the windows' corners
 pub const RADIUS: i32 = 10;
@@ -133,8 +133,9 @@ pub fn draw_bar(w: &Window, c: &mut Canvas, at: Rect, active: bool, hover: bool)
     // In the middle, unless the buttons are in the way
     let left = at.x + w.buttons()[2].x + 24 - w.at.x;
     let room = rect(left, at.y, at.x + at.w - left - 8, at.h);
-    let x = (at.x + (at.w - text_width(&w.title)) / 2).max(left);
-    c.clipped(room).text(x, at.y + (at.h - CH) / 2, &w.title, if active { color::INK } else { color::FAINT });
+    let wide = STRONG.width(&w.title).min(room.w);
+    let x = (at.x + (at.w - wide) / 2).clamp(left, room.x + room.w.max(0) - wide.max(0));
+    c.label(rect(x, at.y, wide, at.h), &w.title, &STRONG, if active { color::INK } else { color::FAINT });
 }
 
 impl Window {

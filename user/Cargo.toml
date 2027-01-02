@@ -69,3 +69,4 @@ bench = false
 abi = { path = "../abi" }
 canvas = { path = "../canvas" }
 package = { path = "../package" }
+picture = { path = "../picture" }
