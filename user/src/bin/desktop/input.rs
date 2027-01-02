@@ -1,6 +1,7 @@
 //! The keyboard and the mouse: what they do, and which part of the desktop it
 //! concerns.
 use super::Desktop;
+use alloc::format;
 use user::ui::{key, Event, ALT, CTRL, SHIFT};
 use user::*;
 
@@ -25,6 +26,11 @@ impl Desktop {
                 InputEvent::MOUSE => self.mouse(e),
                 _ => {}
             }
+        }
+        if self.trace.is_some() {
+            // Tests wait for this, as the keyboard forgets keys that nobody fetches.
+            self.inputs += n / InputEvent::SIZE;
+            let _ = write_all(1, format!("input {}\n", self.inputs).as_bytes());
         }
     }
 

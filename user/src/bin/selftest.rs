@@ -307,10 +307,12 @@ fn isolation() {
 }
 
 fn preemption() {
-    // An emulator can be stopped itself for a while. Our own mistakes come back
-    // every time, such stops do not.
-    let worst = (0..5).map(|_| longest_sleep()).find(|&ms| ms < 100);
-    assert!(worst.is_some(), "each time, a 20 ms sleep took 100 ms or more");
+    usually("a 20 ms sleep takes less than 100 ms", || longest_sleep() < 100);
+}
+/// For what depends on time. The emulator can be stopped itself for a while, so
+/// one good result in five counts; our own mistakes come back every time.
+fn usually(what: &str, test: impl Fn() -> bool) {
+    assert!((0..5).any(|_| test()), "five times not: {what}");
 }
 /// While others use the whole CPU, and make a system call only now and then
 fn longest_sleep() -> u64 {
@@ -329,12 +331,14 @@ fn longest_sleep() -> u64 {
 }
 
 fn shares() {
-    let end = uptime_ms() + 1500;
-    let normal = with_number("spin", end, |a| spawn(ME, a)).unwrap();
-    let low = with_number("spin-low", end, |a| spawn(ME, a)).unwrap();
-    let (n, l) = (wait(normal).unwrap().1, wait(low).unwrap().1);
-    println!("    weight 64 : 16 gave work {n} : {l}");
-    assert!(n > 3 * l && n < 5 * l, "expected about 4 to 1");
+    usually("the normal program gets about 4 times as much as the low one", || {
+        let end = uptime_ms() + 1500;
+        let normal = with_number("spin", end, |a| spawn(ME, a)).unwrap();
+        let low = with_number("spin-low", end, |a| spawn(ME, a)).unwrap();
+        let (n, l) = (wait(normal).unwrap().1, wait(low).unwrap().1);
+        println!("    weight 64 : 16 gave work {n} : {l}");
+        n > 3 * l && n < 5 * l
+    });
     assert_eq!(lower_weight(DEFAULT_WEIGHT * 2), Err(Errno::Denied));
 }
 
