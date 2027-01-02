@@ -11,6 +11,7 @@ pub mod driver;
 pub mod gui;
 mod input;
 pub mod net;
+pub mod sockets;
 pub use input::InputEvent;
 
 macro_rules! numbered {
@@ -143,6 +144,10 @@ numbered!(Errno: i64 {
     Full = 22,
     /// The two paths are in different file systems; copy the file instead.
     OtherFileSystem = 23,
+    /// The other computer does not accept connections there.
+    Refused = 24,
+    /// There is no network, or no way to that address.
+    Unreachable = 25,
 });
 
 pub const O_READ: u64 = 1;

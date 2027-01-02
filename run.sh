@@ -77,7 +77,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p package -p picture -p seiva -p tarefas -p vitrine --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p netstack -p package -p picture -p seiva -p tarefas -p vitrine --target "$(host)"
     # The programs of drivers do not build here, only their libraries.
     ${CARGO:-cargo} test -q --lib -p usb -p audio --target "$(host)"
     jobs="_boots"

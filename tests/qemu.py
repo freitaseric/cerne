@@ -35,7 +35,7 @@ class Window:
 
 
 class Machine:
-    def __init__(self, disk, options, *extra, uefi=False, drive="if=ide"):
+    def __init__(self, disk, options, *extra, uefi=False, drive="if=ide", files=()):
         # Named pipes rather than a socket, which some sandboxes forbid
         self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
         for end in ("in", "out"):
@@ -43,7 +43,7 @@ class Machine:
         self.process = subprocess.Popen(
             ["./run.sh", "_uefi" if uefi else "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
              "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=os.environ | {"DRIVE": drive})
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=files, env=os.environ | {"DRIVE": drive})
         atexit.register(self.process.kill)
         # Opened for both directions, so that this does not wait for QEMU
         self.qmp = os.open(f"{self.pipe}.in", os.O_RDWR)
@@ -80,15 +80,35 @@ class Machine:
 
     def recent(self):
         """The end of the log, without what the desktop says about itself"""
-        return re.sub(r"scene:[^\n]*\n", "", self.log.decode(errors="replace"))[-2000:] + f"\n{self._scene()}"
+        return re.sub(r"(scene:|input )[^\n]*\n", "", self.log.decode(errors="replace"))[-2000:] + f"\n{self._scene()}"
 
-    def _scene(self):
-        """The desktop's latest description of itself: lists of fields"""
-        while select.select([self.process.stdout], [], [], 0)[0]:
+    def _read(self, seconds=0):
+        """Add to the log what has arrived, after waiting for it for so long."""
+        while select.select([self.process.stdout], [], [], seconds)[0]:
             data = os.read(self.process.stdout.fileno(), 65536)
             if not data:
                 break
             self.log += data
+            seconds = 0
+
+    def _inputs(self):
+        """How many events of keyboard and mouse the desktop has seen"""
+        self._read()
+        seen = re.findall(rb"input (\d+)\r?\n", self.log[-65536:])
+        return int(seen[-1]) if seen else 0
+
+    def _input(self, count, name, **arguments):
+        """Send input, and wait until the desktop has seen so many events. A busy
+        computer can take a while for it, and what comes meanwhile may be lost."""
+        before, end = self._inputs(), time.time() + 2
+        self.command(name, **arguments)
+        # Not for ever: the driver or the desktop may just have been killed.
+        while before <= self._inputs() < before + count and time.time() < end:
+            self._read(0.05)
+
+    def _scene(self):
+        """The desktop's latest description of itself: lists of fields"""
+        self._read()
         whole = re.findall(rb"scene:\t([^\r\n]*)\tend\r?\n", self.log[-65536:])
         items = [item.split(" ", 5) for item in whole[-1].decode(errors="replace").split("\t")] if whole else []
         return items if all(len(item) == 6 for item in items) else []
@@ -158,8 +178,8 @@ class Machine:
 
     def key(self, *keys):
         """Press keys together, such as key("ctrl", "s")."""
-        self.command("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": 20})
-        time.sleep(0.045)
+        keys = [{"type": "qcode", "data": k} for k in keys]
+        self._input(2 * len(keys), "send-key", keys=keys, **{"hold-time": 20})
 
     def type(self, text):
         for c in text:
@@ -174,8 +194,7 @@ class Machine:
             self.key(*(["shift", name] if upper else [name]))
 
     def _mouse(self, *events):
-        self.command("input-send-event", events=list(events))
-        time.sleep(0.02)
+        self._input(1, "input-send-event", events=list(events))
 
     def _step(self, dx, dy):
         self._mouse(*({"type": "rel", "data": {"axis": a, "value": v}} for a, v in (("x", dx), ("y", dy))))
