@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+pub mod cd;
 pub mod driver;
 mod heap;
 pub mod ui;
