@@ -1,11 +1,9 @@
 //! Text being edited, with its cursor, selection and history.
 use alloc::{string::{String, ToString}, vec, vec::Vec};
 use abi::gui::{CTRL, SHIFT};
-use canvas::{key, text_width, CH};
+use canvas::{key, Style};
 use core::ops::Range;
 
-/// From one line to the next, where text is edited
-pub(crate) const LINE_H: i32 = CH + 2;
 /// Bytes of text kept for undoing
 const HISTORY: usize = 4 << 20;
 
@@ -67,6 +65,8 @@ pub struct Document {
     version: u64,
     /// Where Up and Down try to stay, whatever the lines on the way are like
     column: Option<i32>,
+    /// As the element that shows it has it
+    style: Style,
     /// How far it is scrolled, and the size of the part in view
     pub(crate) scroll: (i32, i32),
     view: (i32, i32),
@@ -87,7 +87,7 @@ impl Document {
         lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
         Self {
             text, lines, cursor: 0, anchor: 0, undo: Vec::new(), redo: Vec::new(), typing: false, version: 0,
-            column: None, scroll: (0, 0), view: (0, 0), reveal: false,
+            column: None, style: Style::default(), scroll: (0, 0), view: (0, 0), reveal: false,
         }
     }
     pub fn text(&self) -> &str {
@@ -164,8 +164,8 @@ impl Document {
         // The cursor stays in front of what follows it, if that is still there.
         let after = &self.text[self.cursor..];
         let cursor = if value.ends_with(after) { value.len() - after.len() } else { self.cursor };
-        let (version, view) = (self.version + 1, self.view);
-        *self = Self { version, view, ..Self::new(value) };
+        let (version, view, style) = (self.version + 1, self.view, self.style);
+        *self = Self { version, view, style, ..Self::new(value) };
         self.move_to(cursor, false);
     }
 
@@ -276,7 +276,7 @@ impl Document {
         let (select, ctrl) = (mods & SHIFT != 0, mods & CTRL != 0);
         let chosen = self.selection();
         let leave = !chosen.is_empty() && !select && !ctrl;
-        let page = (self.view.1 / LINE_H - 1).max(1) as isize;
+        let page = (self.view.1 / self.line_height() - 1).max(1) as isize;
         let line = self.line(self.line_of(self.cursor));
         match (code, ch) {
             (key::LEFT, _) => self.move_to(if leave { chosen.start } else { self.left(ctrl) }, select),
@@ -304,57 +304,46 @@ impl Document {
 
     // --- Where things are on the screen
 
+    /// From one line to the next
+    pub(crate) fn line_height(&self) -> i32 {
+        self.style.line + 2
+    }
     /// How far a position is from the beginning of its line
     pub(crate) fn x_of(&self, at: usize) -> i32 {
-        self.text[self.lines[self.line_of(at)]..at].chars().fold(0, |x, c| x + width(x, c))
+        self.style.width(&self.text[self.lines[self.line_of(at)]..at])
     }
     /// The position closest to `x` in a line
     fn at_x(&self, line: usize, x: i32) -> usize {
-        let (part, mut left) = (self.line(line), 0);
-        for (i, c) in self.text[part.clone()].char_indices() {
-            let w = width(left, c);
-            // The right half of a character means the place after it.
-            if x < left + (w + 1) / 2 {
-                return part.start + i;
-            }
-            left += w;
-        }
-        part.end
+        let part = self.line(line);
+        part.start + self.style.index_at(&self.text[part], x)
     }
     /// The position at a point of the part in view
     pub(crate) fn at_point(&self, x: i32, y: i32) -> usize {
-        let line = ((y + self.scroll.1) / LINE_H).clamp(0, self.lines.len() as i32 - 1);
+        let line = ((y + self.scroll.1) / self.line_height()).clamp(0, self.lines.len() as i32 - 1);
         self.at_x(line as usize, x + self.scroll.0)
     }
     /// Keep the cursor in view if it has moved, and the end of the text at the
     /// end of the view.
-    pub(crate) fn lay_out(&mut self, view: (i32, i32), many_lines: bool) {
-        let (w, h) = view;
-        let y = self.line_of(self.cursor) as i32 * LINE_H;
+    pub(crate) fn lay_out(&mut self, view: (i32, i32), style: Style, many_lines: bool) {
+        self.style = style;
+        let ((w, h), line) = (view, self.line_height());
+        let y = self.line_of(self.cursor) as i32 * line;
         // A window that gets smaller must not hide the cursor either.
         self.reveal |= view != self.view && (0..self.view.1).contains(&(y - self.scroll.1));
         self.view = view;
         if core::mem::take(&mut self.reveal) {
             let x = self.x_of(self.cursor);
             self.scroll.0 = self.scroll.0.max(x + 2 - w).min(x);
-            self.scroll.1 = self.scroll.1.max(y + LINE_H - h).min(y);
+            self.scroll.1 = self.scroll.1.max(y + line - h).min(y);
         }
         if !many_lines {
             self.scroll.0 = self.scroll.0.min(self.x_of(self.text.len()) + 2 - w);
         }
         self.scroll.0 = self.scroll.0.max(0);
-        self.scroll.1 = self.scroll.1.min(self.lines.len() as i32 * LINE_H - h).max(0);
+        self.scroll.1 = self.scroll.1.min(self.lines.len() as i32 * line - h).max(0);
     }
 }
 
-/// The room that `c` takes at `x` of a line: tabs go to the next stop.
-pub(crate) fn width(x: i32, c: char) -> i32 {
-    if c == '\t' {
-        let stop = 4 * text_width(" ");
-        return stop - x % stop;
-    }
-    text_width(c.encode_utf8(&mut [0; 4]))
-}
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -414,17 +403,19 @@ mod tests {
 
     #[test]
     fn a_narrow_field_keeps_the_cursor_in_view() {
-        let w = |n: &str| text_width(n);
+        let style = Style::default();
+        let w = |n: &str| style.width(n);
+        let view = (w("bcd") + 2, 16);
         let mut d = Document::new("çbcdef");
         d.move_to(5, false); // after the "d", and three characters fit before it
-        d.lay_out((w("bcd") + 2, CH), false);
-        assert_eq!(d.scroll.0, w("ç"));
+        d.lay_out(view, style, false);
+        assert_eq!(d.scroll.0, w("çbcd") - w("bcd"));
         d.move_to(2, false);
-        d.lay_out((w("bcd") + 2, CH), false);
-        assert_eq!(d.scroll.0, w("ç"));
+        d.lay_out(view, style, false);
+        assert_eq!(d.scroll.0, w("çbcd") - w("bcd"));
         d.move_to(0, false);
-        d.lay_out((w("bcd") + 2, CH), false);
+        d.lay_out(view, style, false);
         assert_eq!(d.scroll.0, 0);
-        d.lay_out((0, 0), false); // no room at all
+        d.lay_out((0, 0), style, false); // no room at all
     }
 }

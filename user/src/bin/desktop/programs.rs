@@ -71,6 +71,9 @@ impl Program {
         let found = Self::find(&format!("/bin/{name}")).or_else(|| Self::find(name));
         found.unwrap_or_else(|| Self { id: String::new(), name: capitalized(name) })
     }
+    pub fn is_installed(&self) -> bool {
+        !self.id.is_empty() && !self.id.starts_with('/')
+    }
     /// The file to run now. An update moves an installed program.
     pub fn file(&self) -> Option<String> {
         if self.id.starts_with('/') { Some(self.id.clone()) } else { Some(installed(&self.id)?.file) }

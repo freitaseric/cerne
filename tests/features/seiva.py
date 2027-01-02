@@ -1,15 +1,16 @@
 """Editing in a program made with Seiva, apps/vitrine: types, selects, copies,
 pastes and undoes. What it copies is pasted into another program, whose title
 then tells what it was."""
-import os, subprocess, sys
+import os, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from qemu import Machine
+from packing import package
 
 DISK, BIN = "build/seiva.img", "target/x86_64-unknown-none/release"
 with open(DISK, "wb") as f:
     f.write(b"CERNEFMT")
     f.truncate(16 << 20)
-subprocess.run(["./app.sh", "package", "vitrine"], check=True)
+package("vitrine", "build/seiva-test")
 # It is not in /bin by itself. QEMU takes the last list of modules.
 programs = [p.removesuffix(".rs") for p in os.listdir("user/src/bin")] + os.listdir("system") + ["vitrine"]
 modules = ",".join(f"{BIN}/{p}" for p in programs if os.path.exists(f"{BIN}/{p}"))
@@ -43,6 +44,27 @@ def copied(text):
     m.key("v")
     m.top(f'B got "{text}"')
     switch(title)
+
+
+def cursor(after):
+    """Where the cursor stands in the first line, `after` so many letters"""
+    m.key("home")
+    for _ in range(after):
+        m.key("right")
+    line = w.y + 138  # it is 16 high there
+
+    def found():
+        width, pixels = m.screen()
+        # Right of the field's border, which has the same color
+        for x in range(w.x + 20, w.x + w.w - 40):
+            if all(pixels[((line + y) * width + x) * 3:][:3].hex() == "6750a4" for y in range(16)):
+                return x - w.x + 1
+
+    def settled():  # all keys have arrived
+        x = found()
+        time.sleep(0.3)
+        return x if x == found() else None
+    return m.until(settled, "a cursor")
 
 
 m = Machine(DISK, "", "-initrd", modules)
@@ -81,12 +103,13 @@ try:
     copied("um dois cãocão")
     print("ok  undoing and doing again")
 
-    # The text begins at (24, 142); a letter is 8 wide.
-    m.double_click(*w.at(24 + 4 * 8, 150))
+    start, second, inside = cursor(0), cursor(3), cursor(4)
+    assert start == 24 and start < second < inside, (start, second, inside)
+    m.double_click(*w.at(inside, 150))
     m.key("ctrl", "x")
     copied("um  cãocão")
     m.key("ctrl", "z")
-    m.drag(*w.at(24, 150), 3 * 8, 0)
+    m.drag(*w.at(start, 150), second - start, 0)
     m.button(False)
     m.key("delete")
     copied("dois cãocão")

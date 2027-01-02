@@ -85,12 +85,13 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p setup -p tarefas --target "$(host)"
-    # The program of a driver does not build here, only its library.
-    ${CARGO:-cargo} test -q --lib -p usb --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p package -p picture -p seiva -p setup -p tarefas -p vitrine --target "$(host)"
+    # The programs of drivers do not build here, only their libraries.
+    ${CARGO:-cargo} test -q --lib -p usb -p audio --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
-        ./app.sh package tarefas
+        # The tests package them, each with a key of its own.
+        ${CARGO:-cargo} build -q --release -p tarefas -p vitrine ${CARGO_FLAGS:-}
         jobs="$jobs _desktop _install $(cd tests/features && ls *.py 2> /dev/null | sed 's/\.py$//' || true)"
     else
         echo "python3 not found: skipping the desktop tests"

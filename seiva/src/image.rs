@@ -24,6 +24,12 @@ impl Image {
         assert!(w > 0 && h > 0 && pixels.len() == w as usize * h as usize, "{w}x{h} needs as many pixels");
         Self(Rc::new(Pixels { w, h, pixels, scaled: RefCell::default() }))
     }
+    /// Read a PNG file. A program on Cerne has 32 MiB of memory; to use less for
+    /// this, call `picture::decode` with limits of your own.
+    pub fn from_png(file: &[u8]) -> Result<Self, picture::Error> {
+        let p = picture::decode(file, &picture::Limits { side: 8192, memory: 20 << 20 })?;
+        Ok(Self::new(p.w, p.h, p.pixels))
+    }
     pub fn size(&self) -> (i32, i32) {
         (self.0.w, self.0.h)
     }
@@ -42,36 +48,9 @@ impl Image {
         let (pw, ph) = (w * c.scale(), h * c.scale());
         let mut scaled = self.0.scaled.borrow_mut();
         if (scaled.0, scaled.1) != (pw, ph) {
-            *scaled = (pw, ph, self.scale_to(pw, ph));
+            *scaled = (pw, ph, picture::scale(&self.0.pixels, self.size(), (pw, ph)));
         }
         c.picture(rect(room.x + (room.w - w) / 2, room.y + (room.h - h) / 2, w, h), &scaled.2);
-    }
-    /// Every pixel is the average of those that it stands for.
-    fn scale_to(&self, w: i32, h: i32) -> Vec<u32> {
-        let (from, w, h) = (&self.0, w as usize, h as usize);
-        let (fw, fh) = (from.w as usize, from.h as usize);
-        let part = |i: usize, n: usize, of: usize| (i * of / n, ((i + 1) * of / n).max(i * of / n + 1));
-        let mut out = Vec::with_capacity(w * h);
-        for y in 0..h {
-            let (top, bottom) = part(y, h, fh);
-            for x in 0..w {
-                let (left, right) = part(x, w, fw);
-                let (mut sum, mut alpha) = ([0u64; 3], 0);
-                for line in top..bottom {
-                    for p in &from.pixels[line * fw + left..line * fw + right] {
-                        let a = (p >> 24) as u64;
-                        alpha += a;
-                        for (s, shift) in sum.iter_mut().zip([16, 8, 0]) {
-                            *s += (p >> shift & 0xFF) as u64 * a;
-                        }
-                    }
-                }
-                let n = ((bottom - top) * (right - left)) as u64;
-                let [r, g, b] = sum.map(|s| (s / alpha.max(1)) as u32);
-                out.push(((alpha / n) as u32) << 24 | r << 16 | g << 8 | b);
-            }
-        }
-        out
     }
 }
 

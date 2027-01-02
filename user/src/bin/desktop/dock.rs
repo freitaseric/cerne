@@ -8,7 +8,7 @@ use super::{
     Desktop,
 };
 use alloc::{format, string::String, vec::Vec};
-use user::ui::{color, mix, rect, text_width, Canvas, Rect, CH, CW};
+use user::ui::{color, rect, text_width, Canvas, Rect, BODY};
 use user::*;
 
 const DOCK_H: i32 = 60;
@@ -65,30 +65,25 @@ fn write_pins(pins: &[Program]) -> Result<()> {
     rename(&new, PINS)
 }
 
-/// The picture for a program: for now, its initial on a tile whose color
-/// depends on its name.
-pub fn draw_icon(c: &mut Canvas, at: Rect, program: &Program) {
-    const COLORS: [u32; 7] = [0x2F7FD6, 0xE0752D, 0x7A52C7, 0x1F9A7A, 0xD1495B, 0x4A5568, 0xB8860B];
-    // With this start, the system's programs get different ones.
-    let hash = program.name.bytes().fold(203u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    draw_tile(c, at, COLORS[hash as usize % COLORS.len()]);
-    let initial: String = program.name.chars().take(1).flat_map(char::to_uppercase).collect();
-    let size = if at.w >= 32 { 2 } else { 1 };
-    c.smooth_text(at.x + (at.w - CW * size) / 2, at.y + (at.h - CH * size) / 2, &initial, 0xFFFFFF, size);
+/// The picture of an installed program, in the size that its tiles have
+pub struct Icon {
+    id: String,
+    size: i32,
+    /// Empty if it has none that can be shown
+    pixels: Vec<u32>,
 }
-fn draw_tile(c: &mut Canvas, at: Rect, color: u32) {
-    c.rounded(at, at.w / 4, |c| {
-        for y in 0..at.h {
-            c.fill(rect(at.x, at.y + y, at.w, 1), mix(mix(color, 0xFFFFFF, 70), color, (y * 255 / at.h) as u32));
-        }
-    });
-}
-fn draw_applications(c: &mut Canvas, at: Rect) {
-    draw_tile(c, at, 0x8A8F98);
-    let (dot, step) = (at.w / 6, at.w / 4);
-    for (x, y) in (0..9).map(|i| (i % 3, i / 3)) {
-        let first = (at.w - 2 * step - dot) / 2;
-        c.round(rect(at.x + first + x * step, at.y + first + y * step, dot, dot), 2, 0xFFFFFF, 255, None);
+impl Icon {
+    /// From icon.png next to the program's file. Anybody can have made it.
+    fn load(program: &Program, size: i32) -> Self {
+        const MAX_FILE: usize = 512 << 10;
+        const LIMITS: picture::Limits = picture::Limits { side: 512, memory: 4 << 20 };
+        let read = || {
+            let file = program.file()?;
+            let path = format!("{}/icon.png", file.rsplit_once('/')?.0);
+            let picture = picture::decode(&read_file(&path, MAX_FILE).ok()?, &LIMITS).ok()?;
+            Some(picture.scaled(size, size).pixels)
+        };
+        Self { id: program.id.clone(), size, pixels: read().unwrap_or_default() }
     }
 }
 
@@ -130,6 +125,25 @@ impl Desktop {
         };
         (0..).zip(all).map(place).collect()
     }
+    /// Only what has just come into the Dock is read.
+    fn load_icons(&mut self, tiles: &[Tile]) {
+        let shows = |i: &Icon, t: &Tile| i.id == t.program.id && i.size == t.at.w;
+        self.icons.retain(|i| tiles.iter().any(|t| shows(i, t)));
+        for t in tiles.iter().filter(|t| t.program.is_installed()) {
+            if !self.icons.iter().any(|i| shows(i, t)) {
+                self.icons.push(Icon::load(&t.program, t.at.w));
+            }
+        }
+    }
+    fn draw_icon(&self, c: &mut Canvas, tile: &Tile) {
+        let own = self.icons.iter().find(|i| i.id == tile.program.id && !i.pixels.is_empty());
+        match own {
+            Some(icon) => c.picture(tile.at, &icon.pixels),
+            None if tile.lists_all() => c.icon(tile.at, "applications"),
+            // Any other name has the icon that stands for all programs.
+            None => c.icon(tile.at, tile.program.id.strip_prefix("/bin/").unwrap_or("")),
+        }
+    }
     fn tile_at(&self, x: i32, y: i32) -> Option<&Tile> {
         self.tiles.iter().find(|t| t.at.contains(x, y))
     }
@@ -138,6 +152,7 @@ impl Desktop {
         let tiles = self.arrange_tiles();
         if tiles != self.tiles {
             self.redraw(self.dock());
+            self.load_icons(&tiles);
             self.tiles = tiles;
             self.redraw(self.dock());
         }
@@ -249,7 +264,7 @@ impl Desktop {
         let dock = self.dock();
         if let Some((at, label)) = &self.tip {
             c.round(*at, 6, color::NIGHT, 225, None);
-            c.clipped(at.grow(-4)).text(at.x + 10, at.y + (at.h - CH) / 2, label, color::PAPER);
+            c.label(rect(at.x + 10, at.y, at.w - 20, at.h), label, &BODY, color::PAPER);
         }
         if dock.intersect(c.clip).is_empty() {
             return;
@@ -259,10 +274,8 @@ impl Desktop {
         for t in &self.tiles {
             if t.lists_all() {
                 c.round(rect(t.at.x - 10, dock.y + 12, 1, DOCK_H - 24), 0, color::INK, 70, None);
-                draw_applications(c, t.at);
-            } else {
-                draw_icon(c, t.at, &t.program);
             }
+            self.draw_icon(c, t);
             if t.pid.is_some() {
                 c.round(rect(t.at.x + t.at.w / 2 - 2, dock.y + DOCK_H - 8, 4, 4), 2, color::INK, 255, None);
             }

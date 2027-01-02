@@ -59,8 +59,14 @@ pub use state::State;
 pub use saved::Saved;
 pub use theming::Theme;
 pub use easing::Easing;
-pub use canvas::{key, mix, rect, Canvas, Rect};
+pub use canvas::{key, mix, rect, Canvas, Rect, Symbol, ICONS};
+pub use picture;
 pub use ui::Ui;
+
+/// What text can look like, for `Modifier::style`
+pub mod style {
+    pub use canvas::{Face, Style, BODY, CAPTION, HEADING, MONO, STRONG, TITLE};
+}
 
 /// Colors of the default theme. To follow the theme in use, see `Ui::theme`.
 pub mod theme {
@@ -70,8 +76,8 @@ pub mod theme {
 }
 
 pub mod prelude {
-    pub use crate::{easing, storage, theme, Align, Arrange, Document, Edit, Image, Menu, Modifier, Saved, State, Theme, Ui};
-    pub use crate::{key, mix, rect, Canvas, Rect};
+    pub use crate::{easing, storage, style, theme, Align, Arrange, Document, Edit, Image, Menu, Modifier, Saved, State, Theme, Ui};
+    pub use crate::{key, mix, rect, Canvas, Rect, Symbol};
     pub use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
     extern crate alloc;
 }

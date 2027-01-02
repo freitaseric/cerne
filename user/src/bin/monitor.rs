@@ -3,7 +3,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use user::ui::{color, key, rect, Event, Rect, Window};
+use user::ui::{color, key, rect, Event, Rect, Window, MONO};
 use user::*;
 
 entry!(main);
@@ -71,14 +71,14 @@ fn main(_: &str) -> i64 {
         c.text(10, 8, &format!("Memory: {} of {} MiB in use", used / 1024, total / 1024), color::INK);
         c.frame(rect(10, 28, W - 20, 12), color::LINE);
         c.fill(rect(11, 29, ((W - 22) as u64 * used / total.max(1)) as i32, 10), color::ACCENT);
-        c.text(10, 50, &format!("{:>5} {:>5} {:>8}  {}", "PID", "CPU", "MEMORY", "NAME"), color::FAINT);
+        c.write(10, 50, &format!("{:>5} {:>5} {:>8}  {}", "PID", "CPU", "MEMORY", "NAME"), &MONO, color::FAINT);
         for (i, r) in rows.iter().skip(top).take(ROWS).enumerate() {
             let y = HEAD + i as i32 * ROW_H;
             if r.pid == selected && selected != 0 {
                 c.fill(rect(0, y, W, ROW_H), color::SELECTED);
             }
             let line = format!("{:>5} {:>4}% {:>5}KiB  {}", r.pid, r.percent, r.kib, r.name);
-            c.text(10, y + 2, &line, color::INK);
+            c.write(10, y + 2, &line, &MONO, color::INK);
         }
         c.fill(rect(0, H - FOOT, W, FOOT), color::PANEL);
         c.button(END, "End process", false);

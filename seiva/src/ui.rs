@@ -6,7 +6,7 @@ use crate::state::{Effect, Handler, State};
 use crate::{Align, Arrange, Document, Modifier, Saved, Theme};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::panic::Location;
-use canvas::{key, Canvas, Rect};
+use canvas::{key, Canvas, Rect, Symbol, CAPTION, HEADING, TITLE};
 
 /// What the application has asked for besides elements
 #[derive(Default)]
@@ -330,12 +330,42 @@ impl<'a> Ui<'a> {
     }
     #[track_caller]
     pub fn title(&mut self, text: impl Into<String>) {
-        self.text_with(Modifier::new().scale(2), text);
+        self.text_with(Modifier::new().style(TITLE), text);
+    }
+    /// The name of a group of things
+    #[track_caller]
+    pub fn heading(&mut self, text: impl Into<String>) {
+        self.text_with(Modifier::new().style(HEADING), text);
+    }
+    /// Small and faint, for what explains something else
+    #[track_caller]
+    pub fn caption(&mut self, text: impl Into<String>) {
+        self.text_with(Modifier::new().style(CAPTION).color(self.theme.on_surface_variant), text);
     }
     #[track_caller]
     pub fn text_with(&mut self, modifier: Modifier, text: impl Into<String>) {
         let key = self.place(Location::caller());
         self.add(key, modifier, Kind::Text(text.into()), Vec::new());
+    }
+    /// The icon of a program of the system, by the name of its file; see
+    /// `Canvas::icon`. Without a size, it is 32 x 32.
+    #[track_caller]
+    pub fn icon(&mut self, modifier: Modifier, name: &str) {
+        let name = String::from(name);
+        self.square(modifier, 32, Location::caller(), move |c, r| c.icon(r, &name));
+    }
+    /// A small picture in one color, that of the modifier or of text. Without a
+    /// size, it is 16 x 16.
+    #[track_caller]
+    pub fn symbol(&mut self, modifier: Modifier, symbol: Symbol) {
+        let color = modifier.color.unwrap_or(self.theme.on_surface);
+        self.square(modifier, 16, Location::caller(), move |c, r| c.symbol(r, symbol, color));
+    }
+    fn square(&mut self, mut m: Modifier, size: i32, at: &Location, paint: impl Fn(&mut Canvas, Rect) + 'static) {
+        m.width.get_or_insert(size);
+        m.height.get_or_insert(size);
+        let key = self.place(at);
+        self.add(key, m, Kind::Canvas(Rc::new(paint)), Vec::new());
     }
     #[track_caller]
     pub(crate) fn label_box(&mut self, modifier: Modifier, ink: u32, label: String) {
@@ -373,7 +403,7 @@ impl<'a> Ui<'a> {
             let square = Modifier::new().size(16, 16).background(back).border(edge).radius(t.radius / 4);
             ui.stack(square.align(Align::Center).arrange(Arrange::Center), |ui| {
                 if checked {
-                    ui.stack(Modifier::new().size(8, 8).background(t.on_primary).radius(t.radius / 8), |_| {});
+                    ui.symbol(Modifier::new().size(14, 14).color(t.on_primary), Symbol::Check);
                 }
             });
             ui.text(label);

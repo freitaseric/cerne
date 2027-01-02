@@ -1,6 +1,7 @@
 //! Size, spacing, decoration and behavior of an element.
 use crate::{menu::Menu, state::Handler};
 use alloc::rc::Rc;
+use canvas::{Style, MONO};
 
 pub(crate) type Pointer = Rc<dyn Fn(i32, i32, i32, i32)>;
 
@@ -38,7 +39,8 @@ pub struct Modifier {
     pub(crate) background: Option<u32>,
     pub(crate) border: Option<u32>,
     pub(crate) color: Option<u32>,
-    pub(crate) scale: i32,
+    pub(crate) style: Style,
+    pub(crate) one_line: bool,
     pub(crate) strike: bool,
     pub(crate) on_click: Option<Handler>,
     pub(crate) radius: i32,
@@ -120,9 +122,19 @@ impl Modifier {
         self.color = Some(color);
         self
     }
-    /// Text in a multiple of the normal size
-    pub fn scale(mut self, n: i32) -> Self {
-        self.scale = n;
+    /// What text looks like, such as `style::HEADING`, also in a field
+    pub fn style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+    /// Text with characters that are all as wide as each other, such as code
+    pub fn mono(self) -> Self {
+        self.style(MONO)
+    }
+    /// Cut text that is too long, and end it with "…", instead of breaking it
+    /// into lines.
+    pub fn one_line(mut self) -> Self {
+        self.one_line = true;
         self
     }
     /// Cross text out
