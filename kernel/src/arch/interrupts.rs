@@ -1,16 +1,27 @@
-//! IDT, legacy interrupt controller and timer, and the single trap handler.
+//! IDT, interrupt controllers, timer, and the single trap handler.
+//!
+//! Interrupt numbers below 16 are lines of the legacy controller (PIC), which
+//! serves the timer and old devices. `MESSAGES` are interrupts that PCI devices
+//! send as messages (MSI) to the CPU's own controller, the local APIC.
 use super::{inb, outb, segments, TrapFrame};
+use crate::drivers::service;
+use crate::mm::paging;
 use crate::sync::{IrqGuard, SpinLock};
 use crate::{sched, syscall};
 use alloc::{boxed::Box, vec::Vec};
 use core::arch::asm;
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub const TICKS_PER_SEC: u64 = 250;
 const IRQ_BASE: u64 = 32;
 const TIMER_IRQ: u8 = 0;
+pub const MESSAGES: Range<u8> = 16..47;
+/// The local APIC's "never mind". Needs no answer.
+const SPURIOUS: u64 = 79;
 
 extern "C" {
-    static isr_table: [u64; 49];
+    static isr_table: [u64; 81];
 }
 
 static IDT: SpinLock<[[u64; 2]; 256]> = SpinLock::new([[0; 2]; 256]);
@@ -21,7 +32,7 @@ static HANDLERS: SpinLock<[Vec<Handler>; 16]> = SpinLock::new([const { Vec::new(
 pub fn init() {
     let mut idt = IDT.lock();
     for (i, &addr) in unsafe { &isr_table }.iter().enumerate() {
-        let vector = if i == 48 { 0x80 } else { i };
+        let vector = if i == 80 { 0x80 } else { i };
         let ist = match vector {
             8 => 1,
             2 => 2,
@@ -58,12 +69,58 @@ pub fn init() {
     unmask(TIMER_IRQ);
 }
 
+/// Where the local APIC's registers are mapped, or 0 if the firmware put it into
+/// the mode in which they are model-specific registers instead (x2APIC).
+static APIC: AtomicU64 = AtomicU64::new(0);
+
+fn apic_write(register: u32, v: u32) {
+    unsafe {
+        match APIC.load(Relaxed) {
+            0 => super::write_msr(0x800 + register / 16, v as u64),
+            base => ((base + register as u64) as *mut u32).write_volatile(v),
+        }
+    }
+}
+
+/// Get ready for `MESSAGES`. The PIC keeps working, through the local APIC.
+pub fn enable_messages() -> Result<(), abi::Errno> {
+    const BASE: u32 = 0x1B;
+    let _irq = IrqGuard::new();
+    unsafe {
+        let base = super::read_msr(BASE) | 1 << 11; // on
+        super::write_msr(BASE, base);
+        if base & 1 << 10 == 0 {
+            APIC.store(paging::map_device(base & 0xF_FFFF_FFFF_F000)?, Relaxed);
+        }
+    }
+    apic_write(0xF0, 0x100 | SPURIOUS as u32); // first: while off, all else is masked
+    apic_write(0x80, 0); // accept every priority
+    apic_write(0x320, 1 << 16); // its timer, which the firmware may have used
+    apic_write(0x370, 1 << 16); // its error interrupt
+    apic_write(0x350, 0x700); // input 0: the PIC
+    apic_write(0x360, 0x400); // input 1: non-maskable interrupts
+    Ok(())
+}
+
+/// What a device has to write, and where, to raise interrupt `irq`.
+pub fn message(irq: u8) -> (u32, u32) {
+    let id = core::arch::x86_64::__cpuid(1).ebx >> 24;
+    (0xFEE0_0000 | id << 12, IRQ_BASE as u32 + irq as u32)
+}
+
+/// Messages need no masking: each is sent once.
 pub fn mask(irq: u8) {
+    if irq >= 16 {
+        return;
+    }
     let _irq = IrqGuard::new();
     let port = if irq >= 8 { 0xA1 } else { 0x21 };
     unsafe { outb(port, inb(port) | 1 << (irq % 8)) };
 }
 pub fn unmask(irq: u8) {
+    if irq >= 16 {
+        return;
+    }
     let _irq = IrqGuard::new();
     unsafe {
         if irq >= 8 {
@@ -75,7 +132,8 @@ pub fn unmask(irq: u8) {
     }
 }
 
-/// Attach a handler to a hardware interrupt line. Lines can be shared.
+/// Attach a handler to a line of the PIC. Lines can be shared. Interrupts also go
+/// to the driver processes that asked for them, without a handler.
 /// Handlers run with interrupts off: they must be short and never block.
 pub fn register(irq: u8, handler: Handler) {
     HANDLERS.lock()[irq as usize].push(handler);
@@ -101,6 +159,11 @@ fn is_spurious(irq: u8) -> bool {
 }
 
 fn hardware_interrupt(irq: u8) {
+    if MESSAGES.contains(&irq) {
+        service::interrupt(irq);
+        apic_write(0xB0, 0); // done
+        return;
+    }
     if is_spurious(irq) {
         return;
     }
@@ -110,6 +173,7 @@ fn hardware_interrupt(irq: u8) {
     for handler in &HANDLERS.lock()[irq as usize] {
         handler();
     }
+    service::interrupt(irq);
     unsafe {
         if irq >= 8 {
             outb(0xA0, 0x20);
@@ -124,7 +188,8 @@ const PAGE_FAULT: u64 = 14;
 extern "C" fn trap_handler(frame: &mut TrapFrame) {
     match frame.vector {
         0x80 => syscall::handle(frame),
-        v @ IRQ_BASE..48 => hardware_interrupt((v - IRQ_BASE) as u8),
+        SPURIOUS => {}
+        v @ IRQ_BASE..SPURIOUS => hardware_interrupt((v - IRQ_BASE) as u8),
         v if frame.from_user() => {
             let address = super::fault_address();
             // Bit 0 clear: the page is simply absent, so it may be one we

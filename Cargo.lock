@@ -19,6 +19,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2d47281998f4d2ec3a63acf067df95af90e24463102b0e318f2bc3a979722cf"
 
 [[package]]
+name = "boot"
+version = "0.1.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -48,6 +52,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cfs"
+version = "0.1.0"
+dependencies = [
+ "abi",
+]
+
+[[package]]
 name = "console_error_panic_hook"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -56,6 +67,17 @@ dependencies = [
  "cfg-if",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "edu"
+version = "0.1.0"
+dependencies = [
+ "user",
+]
+
+[[package]]
+name = "esp"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"
@@ -156,6 +178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image"
+version = "0.1.0"
+dependencies = [
+ "boot",
+ "esp",
+]
+
+[[package]]
 name = "installer"
 version = "0.1.0"
 dependencies = [
@@ -200,6 +230,8 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "boot",
+ "cfs",
  "font",
 ]
 

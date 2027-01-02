@@ -1,7 +1,6 @@
 //! The kernel's part of the IDE driver: recognize the controller and grant its
 //! ports and interrupt lines to the process that does the work, user/src/bin/ide.rs.
-use super::{service, Device, DeviceId, DeviceInfo, Driver, Probe};
-use crate::log;
+use super::{service, DeviceId, DeviceInfo, Driver, Probe};
 use abi::Errno;
 use alloc::{format, string::String, vec::Vec};
 
@@ -36,29 +35,11 @@ impl Driver for IdeDriver {
             args += &format!("{n},{io},{control} ");
         }
         // In test mode the driver misbehaves on request.
-        let timeout = if super::test_mode() {
+        if super::test_mode() {
             args += "test";
-            1_500
-        } else {
-            15_000 // a sleeping disk needs several seconds to spin up
-        };
-        let service = service::Service::start("ide", "/bin/ide", args, ports, irqs.clone(), Vec::new(), timeout)?;
-        for irq in irqs {
-            let service = service.clone();
-            ctx.on_interrupt(irq, move || service.interrupt(irq));
         }
-        let disks = service::disks(&service).inspect_err(|_| service.stop())?;
-        for (unit, disk) in disks {
-            let name = if disk.is_removable() {
-                // The first one is plain "cdrom", which programs look for.
-                let others = ctx.devices.iter().filter(|d| d.0.starts_with("cdrom")).count();
-                if others == 0 { "cdrom".into() } else { format!("cdrom{others}") }
-            } else {
-                log!("disk{unit}: {} MiB", (disk.sectors() * super::SECTOR as u64) >> 20);
-                format!("disk{unit}")
-            };
-            ctx.add_device(&name, Device::Block(disk));
-        }
-        Ok(())
+        let grants = service::Grants { args, ports, irqs, ..Default::default() };
+        let service = service::Service::start("ide", "/bin/ide", grants, super::disk_timeout_ms())?;
+        ctx.add_disks(&service)
     }
 }

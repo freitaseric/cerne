@@ -71,16 +71,20 @@ pub fn cycles() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 
+pub unsafe fn read_msr(register: u32) -> u64 {
+    let (low, high): (u32, u32);
+    asm!("rdmsr", in("ecx") register, out("eax") low, out("edx") high, options(nostack, preserves_flags));
+    (high as u64) << 32 | low as u64
+}
+pub unsafe fn write_msr(register: u32, v: u64) {
+    asm!("wrmsr", in("ecx") register, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack, preserves_flags));
+}
+
 /// Make page-table attribute 4 mean "write-combining", which makes drawing to
 /// the screen fast. By default it repeats attribute 0.
 pub fn enable_write_combining() {
     const PAT: u32 = 0x277;
-    unsafe {
-        let (low, mut high): (u32, u32);
-        asm!("rdmsr", in("ecx") PAT, out("eax") low, out("edx") high, options(nostack));
-        high = high & !0xFF | 1;
-        asm!("wrmsr", in("ecx") PAT, in("eax") low, in("edx") high, options(nostack));
-    }
+    unsafe { write_msr(PAT, read_msr(PAT) & !(0xFF << 32) | 1 << 32) };
 }
 
 /// Stop the kernel from executing (SMEP) or touching (SMAP) user pages by

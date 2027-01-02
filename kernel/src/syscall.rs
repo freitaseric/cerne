@@ -8,7 +8,7 @@ use crate::sched::{self, Task};
 use crate::sync::{self, WaitQueue};
 use crate::{display, fs, pipe, process};
 use abi::{
-    DirEntry, Errno, Message, PollItem, Sys, MAX_MESSAGE, MAX_POLL, NAME_MAX, NO_HANDLE, O_READ, O_WRITE, PATH_MAX,
+    DirEntry, Errno, Message, PollItem, Sys, DRIVER_FD, MAX_MESSAGE, MAX_POLL, NAME_MAX, NO_HANDLE, O_READ, O_WRITE, PATH_MAX,
 };
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
@@ -34,7 +34,9 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Exit => unreachable!(),
         Sys::Write => {
             let file = me.file(a)?;
-            transfer(c, false, |at, buf| {
+            // Each piece that goes to a disk has to wait for it.
+            let chunk = if file.node.is_stream() { CHUNK } else { cfs::MAX_WRITE };
+            transfer(c, chunk, false, |at, buf| {
                 me.with_memory(|m| m.copy_in(offset(b, at)?, buf))?;
                 file.write(buf)
             })
@@ -42,7 +44,7 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         Sys::Read => {
             let file = me.file(a)?;
             // More of a stream might take forever to arrive.
-            transfer(c, file.node.is_stream(), |at, buf| {
+            transfer(c, CHUNK, file.node.is_stream(), |at, buf| {
                 let n = file.read(buf)?;
                 me.with_memory(|m| m.copy_out(offset(b, at)?, &buf[..n]))?;
                 Ok(n)
@@ -125,7 +127,25 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
             me.with_memory(|m| m.copy_out(a, &raw))?;
             me.add_handle(Handle::Memory(memory))
         }
+        Sys::Rename => fs::rename(&path(me, a, b)?, &path(me, c, d)?).map(|_| 0),
+        Sys::FileInfo => {
+            let node = fs::resolve(&path(me, a, b)?)?;
+            let is_dir = (node.kind() == fs::Kind::Dir) as u64;
+            // The fields of abi::FileInfo; the last one includes its padding.
+            write_numbers(me, c, &[node.size(), node.modified(), is_dir])
+        }
+        Sys::DiskInfo => {
+            let (total, free) = fs::resolve(&path(me, a, b)?)?.space()?;
+            write_numbers(me, c, &[total, free])
+        }
         Sys::PrepareDisk => crate::prepare_disk(&path(me, a, b)?).map(|_| 0),
+        Sys::DmaAddress => {
+            // Endpoints do not travel, so only a driver has one with a device.
+            let Ok(Handle::Server(driver)) = me.handle(DRIVER_FD) else { return Err(Errno::Denied) };
+            let device = driver.0.device.as_ref().ok_or(Errno::Denied)?;
+            let Handle::Memory(memory) = me.handle(a)? else { return Err(Errno::BadFd) };
+            device.dma_address(&memory, b)
+        }
         Sys::Duplicate => me.set_handle(b, me.handle(a)?).map(|_| 0),
         Sys::Call => {
             let Handle::Client(endpoint) = me.handle(a)? else { return Err(Errno::BadFd) };
@@ -150,6 +170,11 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
     }
 }
 
+fn write_numbers(me: &Task, ptr: u64, numbers: &[u64]) -> Result<u64, Errno> {
+    let raw: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+    me.with_memory(|m| m.copy_out(ptr, &raw)).map(|_| 0)
+}
+
 fn server(me: &Task, fd: u64) -> Result<Arc<ServerEnd>, Errno> {
     match me.handle(fd)? {
         Handle::Server(s) => Ok(s),
@@ -167,6 +192,8 @@ fn load(me: &Task, head: &Message) -> Result<Msg, Errno> {
     let mut handles = Vec::new();
     for fd in head.handles.into_iter().filter(|&h| h != NO_HANDLE) {
         match me.handle(fd)? {
+            // A device's registers stay with its driver, and end with it.
+            Handle::Memory(m) if matches!(*m, SharedMemory::Device { .. }) => return Err(Errno::Denied),
             h @ (Handle::File(_) | Handle::Memory(_)) => handles.push(h),
             _ => return Err(Errno::Denied),
         }
@@ -219,12 +246,14 @@ fn offset(ptr: u64, at: usize) -> Result<u64, Errno> {
 
 /// Move `len` bytes in chunks. Stops early on a short transfer; an error after
 /// some progress reports the progress.
-fn transfer(len: u64, once: bool, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>) -> Result<u64, Errno> {
+fn transfer(
+    len: u64, chunk: usize, once: bool, mut step: impl FnMut(usize, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<u64, Errno> {
     let len = len.min(i64::MAX as u64) as usize;
-    let mut buf = vec![0; len.min(CHUNK)];
+    let mut buf = vec![0; len.min(chunk)];
     let mut done = 0;
     while done < len {
-        let want = (len - done).min(CHUNK);
+        let want = (len - done).min(chunk);
         match step(done, &mut buf[..want]) {
             Ok(n) => {
                 done += n;
