@@ -13,12 +13,14 @@ mod input;
 mod keymap;
 mod menu;
 mod motion;
+mod programs;
 mod windows;
 
 use alloc::{format, string::String, vec, vec::Vec};
-use dock::{CONFIRM, SHUT_DOWN};
+use dock::Tile;
 use keymap::Keymap;
-use menu::{MENU, MENU_ROW};
+use menu::Menu;
+use programs::Program;
 use user::ui::{rect, Rect};
 use user::*;
 use windows::{Grab, Window};
@@ -59,12 +61,21 @@ struct Desktop {
     keymap: Keymap,
     clock: String,
     clipboard: String,
-    /// (name, program) of the entries, while the menu is open
-    menu: Option<Vec<(String, String)>>,
+    /// The menu that is open
+    menu: Option<Menu>,
+    /// What is in the bar at the top, and the window that it belongs to
+    titles: Vec<(Rect, String)>,
+    bar_of: Option<u64>,
+    /// The Dock's icons, and the label of the one under the pointer
+    tiles: Vec<Tile>,
+    tip: Option<(Rect, String)>,
+    pins: Vec<Program>,
+    /// What processes run that were started here, the latest first
+    started: Vec<(u64, Program)>,
+    /// The program that was started last and when, until a window opens
+    starting: Option<(String, u64)>,
     /// What was last written to the log and when, if tests have asked for it
     trace: Option<(String, u64)>,
-    /// Time until which a second click shuts down
-    confirm_until: u64,
     done: bool,
 }
 
@@ -100,8 +111,14 @@ fn main(_: &str) -> i64 {
         clock: String::new(),
         clipboard: String::new(),
         menu: None,
+        titles: Vec::new(),
+        bar_of: None,
+        tiles: Vec::new(),
+        tip: None,
+        pins: dock::read_pins(),
+        started: Vec::new(),
+        starting: None,
         trace: options.split_whitespace().any(|o| o == "trace").then(|| (String::new(), 0)),
-        confirm_until: 0,
         done: false,
     };
     println!("desktop: {}x{}, keymap {layout}", info.width, info.height);
@@ -116,6 +133,8 @@ fn main(_: &str) -> i64 {
         d.tick();
         // Those whose pipes were full might have room now.
         d.windows.iter_mut().for_each(Window::send_size);
+        d.update_bar();
+        d.update_dock();
         d.animate();
         d.update_looks();
         d.render();
@@ -162,14 +181,16 @@ impl Desktop {
                 }
             }
         }
-        self.minimized_buttons().for_each(|(r, w)| add("button", r, &format!("restore {}", w.title)));
-        self.app_buttons().for_each(|(r, (name, _))| add("button", r, name));
-        add("button", self.menu_button(), MENU);
-        let area = self.menu_area();
-        for (i, (name, _)) in self.menu.iter().flatten().enumerate() {
-            add("button", rect(area.x, area.y + i as i32 * MENU_ROW, area.w, MENU_ROW), name);
+        // Before the Dock, which has some of the same names
+        self.describe_menus(&mut add);
+        for t in &self.tiles {
+            add("button", t.at, &t.program.name);
+            let Some(pid) = t.pid else { continue };
+            add("open", t.at, &t.program.name);
+            if let Some(w) = self.window_to_restore(pid) {
+                add("button", t.at, &format!("restore {}", w.title));
+            }
         }
-        add("button", self.power_button(), if self.confirm_until != 0 { CONFIRM } else { SHUT_DOWN });
         line += "\tend\n";
         // Repeated, because another program's output can get in between.
         if *last != line || now - when > 2000 {
@@ -235,11 +256,13 @@ impl Desktop {
             gui::TITLE => {
                 w.title = String::from_utf8_lossy(data).into_owned();
                 let bar = w.outer();
-                let area = if w.minimized { self.panel() } else { rect(bar.x, bar.y, bar.w, windows::TITLE_H) };
-                self.redraw(area);
+                if !w.minimized {
+                    self.redraw(rect(bar.x, bar.y, bar.w, windows::TITLE_H));
+                }
             }
             gui::POINTER => self.set_shape(id, m.args[1])?,
             gui::CLOSE => self.remove(id),
+            gui::MENU => w.set_menus(data)?,
             gui::NEXT_HOVER => w.next_hover(),
             gui::COPY | gui::PASTE if !has_keyboard => return Err(Errno::Denied),
             // Not made valid, which could make it too long for an answer

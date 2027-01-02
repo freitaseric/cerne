@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::arch::asm;
 use core::hint::black_box;
 use user::ui::Event;
@@ -139,6 +139,8 @@ fn child(args: &str) -> i64 {
             "rude-window" => return rude_window(),
             "window" => return obedient_window(&args["window ".len()..]),
             "frame" => return resizable_window(&args["frame ".len()..]),
+            "menus" => return windows_with_menus(&args["menus ".len()..]),
+            "install" => return install_copies(n),
             "sse" => return sse(n),
             "disk-stress" => return disk_stress(),
             "disk-writer" => return disk_writer(),
@@ -646,6 +648,32 @@ fn rude_window() -> i64 {
             assert_eq!(m.op == 0, good, "{op} {a} {b} {handle}");
         }
     }
+    let long = [b"F\n\t1\t", &[b'x'; gui::MAX_MENUS][..]].concat();
+    for (menus, answer) in [
+        (&b"F\n\t1\tA\n"[..], 0),
+        (b"", 0),
+        (b"F\n\t0\tA\tCtrl+A\n\t-\n\t65535\tB\nEmpty", 0),
+        (&long[..gui::MAX_MENUS], 0),
+        (&long, Errno::TooBig as u32),
+        (b"\t1\tno title\n", invalid),
+        (b"\n", invalid),
+        (b"two\ttitles\n", invalid),
+        (b"F\n\n", invalid),
+        (b"F\n\t\n", invalid),
+        (b"F\n\t1\n", invalid),
+        (b"F\n\t1\t\n", invalid),
+        (b"F\n\tx\tA\n", invalid),
+        (b"F\n\t-1\tA\n", invalid),
+        (b"F\n\t65536\tA\n", invalid),
+        (b"F\n\t1\tA\tB\tC\n", invalid),
+        (b"F\n\t1\tA\x07\n", invalid),
+        (b"F\n\t1\t\xFF\n", invalid),
+    ] {
+        data[..menus.len()].copy_from_slice(menus);
+        let mut m = user::message(gui::MENU, [id, 0, 0], &mut data, menus.len());
+        call(fd, &mut m, 2000).unwrap();
+        assert_eq!(m.op, answer, "{}", String::from_utf8_lossy(menus));
+    }
     let mut m = user::message(gui::CLOSE, [id, 0, 0], &mut data, 0);
     call(fd, &mut m, 2000).unwrap();
     [events, writer, small, file, fd].iter().for_each(|&fd| close(fd).unwrap());
@@ -759,6 +787,60 @@ fn resizable_window(args: &str) -> i64 {
             _ => {}
         }
     }
+}
+
+/// Run by tests/features/dock.py: two windows, whose titles say what was chosen
+/// from their menus. Keys make the program behave badly.
+fn windows_with_menus(name: &str) -> i64 {
+    let windows = [1, 2].map(|n| {
+        let w = ui::Window::open(&format!("{name} {n}"), 240, 160).unwrap();
+        w.present();
+        w.set_menus(&format!("Things\n\t{n}\tFirst\tCtrl+K\n\t0\tNever\n\t-\n\t{n}0\tLast\nMore\n\t7\tSeven\n")).unwrap();
+        w
+    });
+    loop {
+        let mut items = [0, 1].map(|i| PollItem { fd: windows[i].events_fd(), ready: 0 });
+        poll(&mut items, FOREVER).unwrap();
+        for (w, n) in windows.iter().zip(1..).filter(|(_, n)| items[n - 1].ready != 0) {
+            let say = |what: &str| w.set_title(&format!("{name} {n} {what}"));
+            match w.event(0) {
+                Some(Event::Close) => return 0,
+                Some(Event::Menu(id)) => say(&format!("menu {id}")),
+                Some(Event::Key { ch: Some('k'), mods: gui::CTRL, .. }) => say("key"),
+                // The menus from before stay.
+                Some(Event::Key { ch: Some('b'), .. }) => {
+                    assert_eq!(w.set_menus("Things\n\tno number\n"), Err(Errno::Invalid));
+                    assert_eq!(w.set_menus(&"x".repeat(MAX_MESSAGE)), Err(Errno::TooBig));
+                    say("was refused");
+                }
+                // More than fit on the screen
+                Some(Event::Key { ch: Some('l'), .. }) => {
+                    let items: String = (1..=60).map(|i| format!("\t{i}\tItem {i}\n")).collect();
+                    w.set_menus(&format!("Long\n{items}")).unwrap();
+                    say("has more");
+                }
+                Some(Event::Key { ch: Some('z'), .. }) => {
+                    say("sleeps");
+                    sleep_ms(8000);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Run by tests/features/dock.py: as if so many applications were installed
+fn install_copies(n: u64) -> i64 {
+    let program = read_file("/bin/calculator", 1 << 20).unwrap();
+    mkdir("/disk/apps").unwrap();
+    for i in 10..10 + n {
+        let dir = format!("/disk/apps/copy{i}");
+        mkdir(&dir).unwrap();
+        mkdir(&format!("{dir}/b")).unwrap();
+        write_file(&format!("{dir}/b/copy{i}"), &program).unwrap();
+        write_file(&format!("{dir}/manifest"), format!("name = Copy {i}\nslot = b\n").as_bytes()).unwrap();
+    }
+    0
 }
 
 fn killing() {
