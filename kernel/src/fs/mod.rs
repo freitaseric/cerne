@@ -4,9 +4,10 @@ pub mod devfs;
 pub mod ramfs;
 pub mod sysfs;
 
-use crate::sync::{SpinLock, WaitQueue};
+use crate::sync::{Mutex, SpinLock, WaitQueue};
 use abi::{Errno, NAME_MAX};
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::any::Any;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -22,10 +23,18 @@ pub struct Entry {
 
 /// A file or directory. A file system implements what makes sense for it; the
 /// defaults refuse the rest.
-pub trait Node: Send + Sync {
+pub trait Node: Any + Send + Sync {
     fn kind(&self) -> Kind;
     fn size(&self) -> u64 {
         0
+    }
+    /// When the contents last changed, in seconds since 1970; 0 if unknown
+    fn modified(&self) -> u64 {
+        0
+    }
+    /// Bytes in total and free in the file system that this belongs to
+    fn space(&self) -> Result<(u64, u64), Errno> {
+        Err(Errno::Denied)
     }
     fn read_at(&self, _at: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(self.refusal())
@@ -61,6 +70,11 @@ pub trait Node: Send + Sync {
         Err(if self.kind() == Kind::Dir { Errno::Denied } else { Errno::NotDir })
     }
     fn unlink(&self, _name: &str) -> Result<(), Errno> {
+        Err(if self.kind() == Kind::Dir { Errno::Denied } else { Errno::NotDir })
+    }
+    /// Move the entry `name` to the directory `dir`, as `new`. A file may
+    /// replace a file. Callers go through `fs::rename`, which checks the rest.
+    fn rename(&self, _name: &str, _dir: &dyn Node, _new: &str) -> Result<(), Errno> {
         Err(if self.kind() == Kind::Dir { Errno::Denied } else { Errno::NotDir })
     }
     #[doc(hidden)]
@@ -136,6 +150,23 @@ pub fn unlink(path: &str) -> Result<(), Errno> {
         return Err(Errno::Busy);
     }
     walk(dir)?.unlink(name)
+}
+pub fn rename(from: &str, to: &str) -> Result<(), Errno> {
+    // Two at once could move two directories into each other.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let (from, to) = (split(from)?, split(to)?);
+    let (Some((name, dir)), Some((new, new_dir))) = (from.split_last(), to.split_last()) else {
+        return Err(Errno::Busy);
+    };
+    if to.len() > from.len() && to.starts_with(&from) {
+        return Err(Errno::Invalid); // into itself
+    }
+    let holds_mount = |p: &[&str]| MOUNTS.lock().iter().any(|m| m.0.len() >= p.len() && m.0.iter().zip(p).all(|(a, b)| a == b));
+    if holds_mount(&from) || holds_mount(&to) {
+        return Err(Errno::Busy);
+    }
+    let _guard = ONE_AT_A_TIME.lock();
+    walk(dir)?.rename(name, &*walk(new_dir)?, new)
 }
 
 /// Copy the part of `data` starting at `at` into `buf`.

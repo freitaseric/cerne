@@ -18,7 +18,7 @@ fn main(args: &str) -> i64 {
     if !args.is_empty() {
         return child(args);
     }
-    let tests: [(&str, fn()); 16] = [
+    let tests: [(&str, fn()); 17] = [
         ("bad pointers are refused", bad_pointers),
         ("bad programs are refused", bad_programs),
         ("misbehaving programs die alone", isolation),
@@ -32,6 +32,7 @@ fn main(args: &str) -> i64 {
         ("memory can be shared", sharing),
         ("files in memory", || files("/tmp")),
         ("files on disk", || files("/disk")),
+        ("files move and have properties", moving),
         ("disk writes survive driver failures", driver_failures),
         ("a full disk recovers", full_disk),
         ("nothing leaks", leaks),
@@ -138,6 +139,27 @@ fn child(args: &str) -> i64 {
             "rude-window" => return rude_window(),
             "window" => return obedient_window(&args["window ".len()..]),
             "sse" => return sse(n),
+            "power" => return power(n),
+            "write-pattern" => {
+                let fd = open("/disk/pattern", O_WRITE | O_CREATE | O_TRUNC).unwrap();
+                let mut buf = [0; 32 << 10];
+                for at in (0..n as usize).step_by(buf.len()) {
+                    (0..buf.len()).for_each(|i| buf[i] = pattern(at + i));
+                    write_all(fd, &buf[..(n as usize - at).min(32 << 10)]).unwrap();
+                }
+                return 0;
+            }
+            // The first n bytes are the pattern; whatever follows is not looked at.
+            "check-pattern" => {
+                let fd = open("/disk/pattern", O_READ).unwrap();
+                let (mut buf, mut at) = ([0; 4096], 0);
+                while at < n as usize {
+                    let got = read(fd, &mut buf).unwrap().min(n as usize - at);
+                    assert!(got > 0 && (0..got).all(|i| buf[i] == pattern(at + i)), "damaged near byte {at}");
+                    at += got;
+                }
+                return 0;
+            }
             "orphan-maker" => {
                 spawn(ME, "exit 0").unwrap();
                 return 0;
@@ -211,6 +233,14 @@ fn bad_pointers() {
         assert_eq!(syscall(Sys::Open, [address, 8, O_READ, 0]), Err(Errno::Fault));
         assert_eq!(syscall(Sys::Spawn, [ME.as_ptr() as u64, ME.len() as u64, address, 8]), Err(Errno::Fault));
         assert_eq!(syscall(Sys::Wait, [0, address, 0, 0]), Err(Errno::Fault));
+        let (tmp, len) = ("/tmp/ptr".as_ptr() as u64, 8);
+        for call in [Sys::FileInfo, Sys::DiskInfo] {
+            assert_eq!(syscall(call, [address, len, &raw const fd as u64, 0]), Err(Errno::Fault));
+            assert_eq!(syscall(call, [tmp, len, address, 0]), Err(Errno::Fault));
+        }
+        assert_eq!(syscall(Sys::Rename, [address, len, tmp, len]), Err(Errno::Fault));
+        assert_eq!(syscall(Sys::Rename, [tmp, len, address, len]), Err(Errno::Fault));
+        assert_eq!(syscall(Sys::Rename, [tmp, len, tmp, u64::MAX]), Err(Errno::TooBig));
     }
     // The kernel must not write to our read-only pages on our behalf either.
     seek(fd, 0).unwrap();
@@ -786,6 +816,171 @@ fn files(dir: &str) {
     unlink(file).unwrap();
     unlink(sub).unwrap();
     assert_eq!(unlink(sub), Err(Errno::NotFound));
+}
+
+fn moving() {
+    let has = |path: &str, want: &[u8]| {
+        let fd = open(path, O_READ).unwrap();
+        let mut buf = [0; 16];
+        let n = read(fd, &mut buf).unwrap();
+        close(fd).unwrap();
+        assert_eq!(&buf[..n], want, "{path}");
+    };
+    macro_rules! check {
+        ($dir:literal) => {{
+            let (a, b, sub, deep) = (concat!($dir, "/a"), concat!($dir, "/b"), concat!($dir, "/sub"), concat!($dir, "/sub/deep"));
+            let inside = concat!($dir, "/sub/deep/b");
+            for left_over in [a, b, inside, deep, concat!($dir, "/moved/b"), concat!($dir, "/moved"), sub] {
+                let _ = unlink(left_over);
+            }
+            write_file(a, b"new").unwrap();
+            write_file(b, b"old contents").unwrap();
+            let free = disk_info(b).unwrap().free;
+            rename(a, a).unwrap();
+            rename(a, b).unwrap();
+            has(b, b"new");
+            assert_eq!(open(a, O_READ), Err(Errno::NotFound));
+            assert!(disk_info(b).unwrap().free > free, "the replaced file still takes space");
+
+            mkdir(sub).unwrap();
+            mkdir(deep).unwrap();
+            rename(b, inside).unwrap();
+            assert_eq!(rename(sub, concat!($dir, "/sub/deep/sub")), Err(Errno::Invalid));
+            assert_eq!(rename(sub, concat!($dir, "/sub/../sub/x")), Err(Errno::Invalid));
+            assert_eq!(rename(inside, sub), Err(Errno::Exists));
+            assert_eq!(rename(b, a), Err(Errno::NotFound));
+            assert_eq!(rename(inside, concat!($dir, "/no/b")), Err(Errno::NotFound));
+            rename(deep, concat!($dir, "/moved")).unwrap();
+            has(concat!($dir, "/moved/b"), b"new");
+
+            let info = file_info(concat!($dir, "/moved/b")).unwrap();
+            assert_eq!((info.size, info.is_dir), (3, 0));
+            assert_eq!(file_info(sub).unwrap().is_dir, 1);
+            assert_eq!(file_info(a).err(), Some(Errno::NotFound));
+            let space = disk_info(sub).unwrap();
+            assert!(space.free > 0 && space.free < space.total);
+            unlink(concat!($dir, "/moved/b")).unwrap();
+            unlink(concat!($dir, "/moved")).unwrap();
+            unlink(sub).unwrap();
+        }};
+    }
+    check!("/tmp");
+    check!("/disk");
+
+    // Where it cannot work
+    write_file("/tmp/a", b"x").unwrap();
+    write_file("/disk/a", b"y").unwrap();
+    assert_eq!(rename("/tmp/a", "/disk/a"), Err(Errno::OtherFileSystem));
+    assert_eq!(rename("/disk/a", "/tmp/b"), Err(Errno::OtherFileSystem));
+    assert_eq!(rename("/dev/null", "/dev/nothing"), Err(Errno::Denied));
+    for root in ["/", "/disk", "/dev"] {
+        assert_eq!(rename(root, "/elsewhere"), Err(Errno::Busy));
+        assert_eq!(rename("/tmp/a", root), Err(Errno::Busy));
+    }
+    assert_eq!(rename("tmp/a", "/tmp/b"), Err(Errno::Invalid));
+    assert_eq!(disk_info("/dev").err(), Some(Errno::Denied));
+    // An open file cannot be replaced on a disk, but it can be moved.
+    write_file("/disk/b", b"z").unwrap();
+    let fd = open("/disk/b", O_READ).unwrap();
+    assert_eq!(rename("/disk/a", "/disk/b"), Err(Errno::Busy));
+    rename("/disk/b", "/disk/c").unwrap();
+    let mut buf = [0; 4];
+    assert_eq!(read(fd, &mut buf), Ok(1));
+    close(fd).unwrap();
+
+    // Times agree with the clock. Whether the date is right, tests/features/files.py checks.
+    let clock = read_text("/dev/clock").unwrap();
+    let number = |at: usize| clock[at..at + 2].parse::<u64>().unwrap();
+    let now = (number(11) * 60 + number(14)) * 60 + number(17);
+    let age = (now + 86400 - file_info("/disk/c").unwrap().modified % 86400) % 86400;
+    assert!(age < 10, "{age} seconds old at {clock}");
+    for path in ["/tmp/a", "/disk/a", "/disk/c"] {
+        unlink(path).unwrap();
+    }
+
+    // Beyond what one list of blocks can hold, with a hole before
+    let fd = open("/disk/large", O_READ | O_WRITE | O_CREATE).unwrap();
+    for at in [5 << 20, (1 << 30) + 1, u32::MAX as u64 - 4] {
+        seek(fd, at).unwrap();
+        write_all(fd, b"far").unwrap();
+        seek(fd, at).unwrap();
+        assert_eq!(read(fd, &mut buf).map(|n| n >= 3), Ok(true));
+        assert_eq!(&buf[..3], b"far");
+    }
+    seek(fd, u32::MAX as u64).unwrap();
+    assert_eq!(write(fd, b"x"), Err(Errno::TooBig));
+    close(fd).unwrap();
+    unlink("/disk/large").unwrap();
+}
+
+/// For tests/features/files.py, which cuts the power while this runs. First
+/// checks what the last run left: a file that was saved over and over is
+/// complete and at least as new as `saved`, the last one that was reported; and
+/// after deleting everything, no space is missing.
+fn power(saved: u64) -> i64 {
+    const ALL: [&str; 6] =
+        ["/disk/power/new", "/disk/power/dir/big", "/disk/power/big", "/disk/power/dir", "/disk/power/save", "/disk/power"];
+    let mut buf = [0; 60_000];
+    // Contents and length depend on the round.
+    let fill = |buf: &mut [u8], n: u64| -> usize {
+        let len = 8 + (n * 7919 % 59_000) as usize;
+        buf[..8].copy_from_slice(&n.to_le_bytes());
+        (8..len).for_each(|i| buf[i] = pattern(i + n as usize));
+        len
+    };
+    let mut last = 0;
+    if let Ok(fd) = open("/disk/power/save", O_READ) {
+        let size = file_info("/disk/power/save").unwrap().size as usize;
+        let mut done = 0;
+        while done < size {
+            done += read(fd, &mut buf[done..size]).unwrap();
+        }
+        close(fd).unwrap();
+        last = u64::from_le_bytes(buf[..8].try_into().unwrap());
+        let mut want = [0; 60_000];
+        let len = fill(&mut want, last);
+        assert!(buf[..size] == want[..len], "round {last} is damaged");
+    }
+    assert!(last >= saved, "round {saved} was saved, but found {last}");
+    for path in ALL {
+        match unlink(path) {
+            Ok(()) | Err(Errno::NotFound) => {}
+            Err(e) => panic!("{path}: {e:?}"),
+        }
+    }
+    // The first run notes how much is free.
+    let _ = open("/disk/free", O_WRITE | O_CREATE).map(close);
+    let mut noted = [0; 8];
+    let fd = open("/disk/free", O_READ | O_WRITE).unwrap();
+    if read(fd, &mut noted).unwrap() == 0 {
+        write_all(fd, &[0; 8]).unwrap(); // takes space itself
+        noted = disk_info("/disk").unwrap().free.to_le_bytes();
+        seek(fd, 0).unwrap();
+        write_all(fd, &noted).unwrap();
+    }
+    close(fd).unwrap();
+    assert_eq!(disk_info("/disk").unwrap().free, u64::from_le_bytes(noted), "space was lost");
+    println!("intact after round {last}");
+
+    mkdir("/disk/power").unwrap();
+    for n in last + 1.. {
+        let len = fill(&mut buf, n);
+        write_file("/disk/power/new", &buf[..len]).unwrap();
+        rename("/disk/power/new", "/disk/power/save").unwrap();
+        println!("saved {n}.");
+        mkdir("/disk/power/dir").unwrap();
+        for _ in 0..3 {
+            let fd = open("/disk/power/big", O_WRITE | O_CREATE).unwrap();
+            seek(fd, n % 5 * 1_500_000).unwrap();
+            write_all(fd, &buf).unwrap();
+            close(fd).unwrap();
+        }
+        rename("/disk/power/big", "/disk/power/dir/big").unwrap();
+        close(open("/disk/power/dir/big", O_WRITE | O_TRUNC).unwrap()).unwrap();
+        unlink("/disk/power/dir/big").unwrap();
+        unlink("/disk/power/dir").unwrap();
+    }
+    0
 }
 
 fn full_disk() {

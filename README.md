@@ -127,7 +127,7 @@ positions, starts again. There is no hot reload on Cerne itself.
       | int 0x80, defined in abi/
     syscall.rs                  checks every argument
       |
-    process.rs  sched.rs        file.rs -> fs/        names, files, cfs on disk
+    process.rs  sched.rs        file.rs -> fs/        names, files, disks (format in cfs/)
     ELF loader  scheduler       ipc.rs     |          messages between processes
       |                         drivers/              PCI, matching, resources
     mm/   frames -> page tables -> heap, stacks, user memory
@@ -206,9 +206,25 @@ long as with the same driver inside the kernel.
   Any program,
   installed ones included, can read `/dev/input` (what is typed) and all files.
   No signals or threads.
-- The disk format has no journal or repair tool, files stop at about 4 MiB, and
-  every write waits for the disk, which is safe but slow.
+- There is no repair tool for damaged disks, files stop at 4 GiB, and every
+  write waits for the disk, which is safe but slow.
 - If the kernel itself runs out of heap memory, it panics.
+
+## Disks
+
+`cfs/` has the format of `/disk` and its logic, apart from the kernel, so that
+its tests can run on your computer and cut the power after every single write.
+Changes to names, sizes and the like go through a journal: after a power cut,
+each has happened completely or not at all. `rename` replaces a file in one such
+step, which is the way to save safely: write a new file, then give it the old
+one's name. What a program was told is written stays written. A write that was
+still going on can be cut short; over existing contents, it can leave them partly
+old and partly new.
+
+Disks made by versions without a journal (`CERNEFS1`) get one when they are
+mounted, and older versions cannot read them afterwards. If such a disk is full,
+it can be read and files can be deleted, and it gets the journal once there are
+256 KiB free.
 
 A disk is formatted only if it begins with the marker `CERNEFMT`, which
 `run.sh` writes to new images. Any other unknown disk is left alone.
