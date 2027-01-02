@@ -1,24 +1,34 @@
 //! Elements, and how they are measured, placed and drawn.
-use crate::state::{Handler, State};
-use crate::{Align, Arrange, Modifier, Theme};
+use crate::state::{store, Handler, State};
+use crate::document::{width, LINE_H};
+use crate::{Align, Arrange, Document, Image, Modifier, Theme};
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
-use canvas::{rect, text_width, Canvas, Rect, CH};
+use canvas::{mix, rect, text_width, Canvas, Rect, CH};
 
 pub(crate) struct Field {
-    pub value: String,
+    pub document: State<Document>,
     pub hint: String,
-    pub on_change: Rc<dyn Fn(String)>,
+    pub many_lines: bool,
+    pub on_change: Option<Rc<dyn Fn(String)>>,
     pub on_submit: Option<Handler>,
+}
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scrolled {
+    pub by: i32,
+    /// Height of the part in view
+    pub view: i32,
 }
 pub(crate) enum Kind {
     Column,
     Row,
     Stack,
-    /// Holds how far it is scrolled
-    Scroll(State<i32>),
+    Scroll(State<Scrolled>),
+    /// Its children are at this position, or as near as they fit into it.
+    Popup((i32, i32)),
     Text(String),
     Field(Field),
     Progress(u32, u32),
+    Image(Image),
     Canvas(Rc<dyn Fn(&mut Canvas, Rect)>),
 }
 
@@ -40,14 +50,15 @@ pub(crate) struct Node {
 /// Stands for "as tall as you like" inside scrolling columns
 const ENDLESS: i32 = 1 << 24;
 
-/// What draws the keyboard focus and the text cursor
+/// Elements that look different for a while
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Focus {
+    /// The one that has the keyboard
     pub key: Option<u64>,
-    /// In characters
-    pub cursor: usize,
-    /// The element that the mouse button is held on
+    /// The one that the mouse button is held on
     pub pressed: Option<u64>,
+    /// The one under the pointer, if it can be clicked
+    pub hovered: Option<u64>,
 }
 
 impl Node {
@@ -66,6 +77,17 @@ impl Node {
     pub fn takes_keys(&self) -> bool {
         self.modifier.on_click.is_some() || self.modifier.on_key.is_some() || matches!(self.kind, Kind::Field(_))
     }
+    pub fn lights_up(&self) -> bool {
+        (self.modifier.on_click.is_some() || self.modifier.lights_up) && !self.modifier.modal
+    }
+    pub fn scrolls(&self) -> bool {
+        matches!(&self.kind, Kind::Scroll(_) | Kind::Field(Field { many_lines: true, .. }))
+    }
+    /// Inside of the padding
+    pub fn inner(&self) -> Rect {
+        let ([l, t, r, b], o) = (self.modifier.padding, self.rect);
+        rect(o.x + l, o.y + t, (o.w - l - r).max(0), (o.h - t - b).max(0))
+    }
 
     /// Decide on a size within `max`. `exact` overrides the element's wishes.
     fn measure(&mut self, max: (i32, i32), exact: (Option<i32>, Option<i32>)) {
@@ -82,9 +104,13 @@ impl Node {
                 let widest = self.lines.iter().map(|l| text_width(l)).max().unwrap_or(0);
                 (widest * scale, self.lines.len() as i32 * CH * scale)
             }
-            Kind::Field(_) => (160.min(inner.0), CH),
+            Kind::Field(f) => (160.min(inner.0), if f.many_lines { 3 * LINE_H } else { CH }),
+            Kind::Image(image) => {
+                let (w, h) = image.size();
+                image.fit((w.min(inner.0), h.min(inner.1)))
+            }
             Kind::Progress(..) | Kind::Canvas(_) => (inner.0, 0),
-            Kind::Stack => {
+            Kind::Stack | Kind::Popup(_) => {
                 self.children.iter_mut().for_each(|c| c.measure(inner, (None, None)));
                 let size = |f: fn(&Rect) -> i32| self.children.iter().map(|c| f(&c.rect)).max().unwrap_or(0);
                 (size(|r| r.w), size(|r| r.h))
@@ -141,8 +167,7 @@ impl Node {
         (self.rect.x, self.rect.y) = (x, y);
         self.clip = clip;
         self.visible = self.rect.intersect(clip);
-        let [l, t, r, b] = self.modifier.padding;
-        let inner = rect(x + l, y + t, (self.rect.w - l - r).max(0), (self.rect.h - t - b).max(0));
+        let inner = self.inner();
         let m = &self.modifier;
         let shift = |align: Align, room: i32| match align {
             Align::Start => 0,
@@ -162,6 +187,13 @@ impl Node {
                     c.place(inner.x + dx, inner.y + dy, clip.intersect(inner));
                 }
             }
+            Kind::Popup(at) => {
+                for c in &mut self.children {
+                    let (right, bottom) = (inner.w - c.rect.w, inner.h - c.rect.h);
+                    c.place(inner.x + at.0.min(right).max(0), inner.y + at.1.min(bottom).max(0), clip.intersect(inner));
+                }
+            }
+            Kind::Field(f) => f.document.update_silently(|d| d.lay_out((inner.w, inner.h), f.many_lines)),
             Kind::Column | Kind::Row | Kind::Scroll(_) => {
                 let column = !matches!(self.kind, Kind::Row);
                 let n = self.children.len() as i32;
@@ -169,13 +201,17 @@ impl Node {
                 let used: i32 = self.children.iter().map(|c| length(&c.rect)).sum::<i32>() + gap * (n - 1).max(0);
                 let mut room = length(&inner) - used;
                 let mut at = start(room.max(0));
-                if let Kind::Scroll(offset) = &self.kind {
+                if let Kind::Scroll(state) = &self.kind {
                     // Content may have become shorter since the last time.
-                    let most = (self.content_h - inner.h).max(0);
-                    at = -offset.update_silently(|o| {
-                        *o = (*o).clamp(0, most);
-                        *o
-                    });
+                    let before = state.get();
+                    let by = before.by.clamp(0, (self.content_h - inner.h).max(0));
+                    // A list has other rows in view then, or can tell now whether
+                    // the selected one is.
+                    if before.by != by || before.view == 0 && inner.h > 0 {
+                        store(|s| s.changed.set(true));
+                    }
+                    state.update_silently(|s| *s = Scrolled { by, view: inner.h });
+                    at = -by;
                     room = 0;
                 }
                 let extra = if arrange == Arrange::SpaceBetween && n > 1 { room.max(0) / (n - 1) } else { 0 };
@@ -213,7 +249,12 @@ impl Node {
         }
         {
             let c = &mut canvas.clipped(self.visible);
+            let lit = focus.hovered == Some(self.key);
+            if lit && m.background.is_none() {
+                c.round(self.rect, m.radius, theme.on_surface, LIGHT, None);
+            }
             if let Some(color) = m.background {
+                let color = if lit { mix(color, theme.on_surface, LIGHT) } else { color };
                 let down = focus.pressed == Some(self.key) && !matches!(self.kind, Kind::Field(_));
                 let color = if down { darker(color) } else { color };
                 if m.radius > 0 {
@@ -225,8 +266,7 @@ impl Node {
             if let Some(color) = m.border {
                 outline(c, self.rect, m.radius, color);
             }
-            let [l, t, r, b] = m.padding;
-            let inner = rect(self.rect.x + l, self.rect.y + t, self.rect.w - l - r, self.rect.h - t - b);
+            let inner = self.inner();
             match &self.kind {
                 Kind::Text(_) => {
                     let (scale, color) = (self.scale(), m.color.unwrap_or(theme.on_surface));
@@ -238,22 +278,8 @@ impl Node {
                         }
                     }
                 }
-                Kind::Field(f) => {
-                    let cursor = if focused { focus.cursor } else { 0 };
-                    let shown = &f.value[first_visible(&f.value, cursor, inner.w)..];
-                    let y = inner.y + (inner.h - CH) / 2;
-                    let c = &mut c.clipped(rect(inner.x - 1, self.rect.y, inner.w + 2, self.rect.h));
-                    if f.value.is_empty() {
-                        c.smooth_text(inner.x, y, &f.hint, theme.on_surface_variant, 1);
-                    } else {
-                        c.smooth_text(inner.x, y, shown, m.color.unwrap_or(theme.on_surface), 1);
-                    }
-                    if focused {
-                        let after = &f.value[byte_at(&f.value, cursor)..];
-                        let x = inner.x + text_width(&shown[..shown.len() - after.len()]);
-                        c.fill(rect(x - 1, y, 1, CH), theme.primary);
-                    }
-                }
+                Kind::Field(f) => f.document.with(|d| f.draw(d, c, inner, m.color, focused, theme)),
+                Kind::Image(image) => image.draw(c, inner),
                 Kind::Progress(part, whole) => {
                     let w = (inner.w - 2) as i64 * *part as i64 / *whole as i64;
                     c.round(rect(inner.x + 1, inner.y + 1, w as i32, inner.h - 2), m.radius, theme.primary, 255, None);
@@ -264,11 +290,16 @@ impl Node {
         }
         self.children.iter().for_each(|child| child.draw(canvas, focus, theme));
         let c = &mut canvas.clipped(self.visible);
-        if let (Kind::Scroll(offset), true) = (&self.kind, self.content_h > self.rect.h) {
-            let (view, all) = (self.rect.h, self.content_h);
-            let size = (view * view / all).max(16);
-            let y = offset.get() * (view - size) / (all - view).max(1);
-            c.fill(rect(self.rect.x + self.rect.w - 4, self.rect.y + y.min(view - size), 3, size), theme.outline_variant);
+        let (by, all) = match &self.kind {
+            Kind::Scroll(state) => (state.get().by, self.content_h),
+            Kind::Field(f) if f.many_lines => f.document.with(|d| (d.scroll.1, d.line_count() as i32 * LINE_H)),
+            _ => (0, 0),
+        };
+        let view = self.inner().h;
+        if all > view {
+            let size = (view as i64 * view as i64 / all as i64).max(16) as i32;
+            let y = (by as i64 * (self.rect.h - size) as i64 / (all - view) as i64) as i32;
+            c.fill(rect(self.rect.x + self.rect.w - 4, self.rect.y + y.min(self.rect.h - size), 3, size), theme.outline_variant);
         }
         if focused {
             let ring = if m.background == Some(theme.primary) { theme.on_surface } else { theme.primary };
@@ -304,20 +335,48 @@ impl Node {
         f(self);
         self.children.iter().for_each(|c| c.visit(f));
     }
-    /// The character position in a field that a click at `x` means
-    pub fn cursor_at(&self, x: i32, focus: &Focus) -> usize {
-        let Kind::Field(f) = &self.kind else { return 0 };
-        let inner_w = self.rect.w - self.modifier.padding[0] - self.modifier.padding[2];
-        let cursor = if focus.key == Some(self.key) { focus.cursor } else { 0 };
-        let first = first_visible(&f.value, cursor, inner_w);
-        let mut room = x - self.rect.x - self.modifier.padding[0];
-        // A click on the right half of a character means the place after it.
-        let passed = f.value[first..].chars().take_while(|&c| {
-            let w = char_width(c);
-            room -= w;
-            room >= -w / 2
-        });
-        f.value[..first].chars().count() + passed.count()
+}
+
+/// How much of the text's color what is under the pointer gets
+const LIGHT: u32 = 20;
+
+impl Field {
+    fn draw(&self, d: &Document, c: &mut Canvas, inner: Rect, color: Option<u32>, focused: bool, theme: &Theme) {
+        // Room for the cursor at both ends
+        let c = &mut c.clipped(rect(inner.x - 1, inner.y, inner.w + 2, inner.h));
+        // A single line shows its beginning while it is not being edited.
+        let (x, y) = if focused || self.many_lines { (inner.x - d.scroll.0, inner.y - d.scroll.1) } else { (inner.x, inner.y) };
+        let (x, y) = if self.many_lines { (x, y) } else { (x, inner.y + (inner.h - LINE_H) / 2) };
+        if d.text().is_empty() {
+            c.smooth_text(x, y + 1, &self.hint, theme.on_surface_variant, 1);
+        }
+        let color = color.unwrap_or(theme.on_surface);
+        let chosen = d.selection();
+        let first = ((inner.y - y) / LINE_H).max(0);
+        for n in first..(first + inner.h / LINE_H + 2).min(d.line_count() as i32) {
+            let (line, y) = (d.line(n as usize), y + n * LINE_H);
+            let (from, to) = (chosen.start.max(line.start), chosen.end.min(line.end));
+            if from <= to && !chosen.is_empty() && (focused || self.many_lines) {
+                // A selected line end shows as a bit of room.
+                let more = if chosen.end > line.end { 4 } else { 0 };
+                let (from, to) = (d.x_of(from), d.x_of(to) + more);
+                c.fill(rect(x + from, y, to - from, LINE_H), theme.secondary_container);
+            }
+            let mut at = x;
+            for ch in d.text()[line.clone()].chars() {
+                let w = width(at - x, ch);
+                if at > inner.x + inner.w {
+                    break;
+                }
+                if at + w >= inner.x && !ch.is_control() {
+                    c.smooth_text(at, y + 1, ch.encode_utf8(&mut [0; 4]), color, 1);
+                }
+                at += w;
+            }
+            if focused && (line.start..=line.end).contains(&d.cursor()) {
+                c.fill(rect(x + d.x_of(d.cursor()) - 1, y + 1, 1, CH), theme.primary);
+            }
+        }
     }
 }
 
@@ -331,21 +390,6 @@ fn outline(c: &mut Canvas, r: Rect, radius: i32, color: u32) {
 
 fn char_width(c: char) -> i32 {
     text_width(c.encode_utf8(&mut [0; 4]))
-}
-/// Where the character number `n` of a text begins
-fn byte_at(text: &str, n: usize) -> usize {
-    text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
-}
-/// Where the part of a field's text that is shown begins, so that the cursor is
-/// in view
-fn first_visible(text: &str, cursor: usize, width: i32) -> usize {
-    let before = &text[..byte_at(text, cursor)];
-    let mut room = width;
-    let fitting = before.char_indices().rev().take_while(|&(_, c)| {
-        room -= char_width(c);
-        room >= 0
-    });
-    fitting.last().map_or(before.len(), |(i, _)| i)
 }
 fn darker(color: u32) -> u32 {
     (color >> 1 & 0x7F7F7F) + (color >> 2 & 0x3F3F3F)
@@ -386,13 +430,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_breaks_and_scrolls_by_width() {
+    fn text_breaks_by_width() {
         let w = |n: &str| text_width(n);
         assert_eq!(wrap("um dois três", w("um dois")), ["um dois", "três"]);
         assert_eq!(wrap("açaí\n\nabcdef", w("açaí")), ["açaí", "", "abcd", "ef"]);
         assert_eq!(wrap("ab", 0), ["a", "b"]);
-        // The cursor is after the "d", and three characters fit before it.
-        assert_eq!(first_visible("çbcdef", 4, w("bcd")), "ç".len());
-        assert_eq!(first_visible("çbcdef", 2, w("bcd")), 0);
     }
 }

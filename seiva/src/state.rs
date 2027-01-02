@@ -1,5 +1,6 @@
 //! State that survives recomposition.
-use alloc::{boxed::Box, collections::BTreeMap, rc::Rc};
+use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, vec::Vec};
+use crate::{menu::Popup, Edit};
 use core::any::Any;
 use core::cell::{Cell, RefCell};
 use core::marker::PhantomData;
@@ -17,6 +18,10 @@ pub(crate) struct Store {
     pub argument: RefCell<alloc::string::String>,
     /// The application wants to end.
     pub quit: Cell<bool>,
+    /// What `edit` has asked for
+    pub edits: RefCell<Vec<Edit>>,
+    /// The context menu that is open
+    pub popup: RefCell<Option<Popup>>,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -36,6 +41,8 @@ pub(crate) fn store<R>(f: impl FnOnce(&Store) -> R) -> R {
         app: Cell::new(""),
         argument: RefCell::new(alloc::string::String::new()),
         quit: Cell::new(false),
+        edits: RefCell::new(Vec::new()),
+        popup: RefCell::new(None),
     });
     f(&STORE.0)
 }
