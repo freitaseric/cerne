@@ -13,6 +13,7 @@
 extern crate alloc;
 mod card;
 mod random;
+mod test;
 
 use alloc::{collections::BTreeMap, vec};
 use card::Card;
@@ -40,7 +41,10 @@ struct Server {
     clients: BTreeMap<u64, Client>,
 }
 
-fn main(_: &str) -> i64 {
+fn main(args: &str) -> i64 {
+    if !args.is_empty() {
+        return test::main(args);
+    }
     let Ok(requests) = listen(SERVER) else { return 1 };
     let mut s = Server { stack: Stack::new(random::source()), card: Card::new(), clients: BTreeMap::new() };
     let mut buf = vec![0; MAX_MESSAGE];

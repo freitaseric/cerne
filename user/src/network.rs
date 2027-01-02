@@ -8,24 +8,39 @@
 //! Dropping a socket closes it.
 use crate::*;
 use abi::sockets::*;
-use alloc::{vec, vec::Vec};
+use alloc::{rc::Rc, vec, vec::Vec};
 pub use abi::sockets::Status;
 pub use core::net::{Ipv4Addr, SocketAddrV4};
 
+/// A connection to the server. It ends with that server: another one that is
+/// started later knows nothing of our sockets.
+struct Server(u64);
+
+impl Server {
+    fn connect() -> Result<Rc<Self>> {
+        connect(SERVER).map(|fd| Rc::new(Self(fd))).map_err(|e| if e == Errno::NotFound { Errno::Unreachable } else { e })
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = close(self.0);
+    }
+}
+
 /// What all kinds of sockets have in common
 struct Socket {
-    server: u64,
+    server: Rc<Server>,
     id: u64,
     /// Gets a byte when it is worth trying again
     events: u64,
 }
 
 /// Send a request and return the answer's numbers and the length of its data.
-fn ask(server: u64, op: u32, args: [u64; 2], pipe: u64, data: &mut [u8], len: usize) -> Result<([u64; 3], usize)> {
+fn ask(server: &Server, op: u32, args: [u64; 2], pipe: u64, data: &mut [u8], len: usize) -> Result<([u64; 3], usize)> {
     let mut m = message(op, [args[0], args[1], 0], data, len);
     m.handles[0] = pipe;
     // The kernel keeps only so many requests. The server answers quickly.
-    while let Err(e) = call(server, &mut m, FOREVER) {
+    while let Err(e) = call(server.0, &mut m, FOREVER) {
         if e != Errno::Busy {
             return Err(e);
         }
@@ -36,27 +51,20 @@ fn ask(server: u64, op: u32, args: [u64; 2], pipe: u64, data: &mut [u8], len: us
         e => Err(Errno::from_raw(e as i64).unwrap_or(Errno::Invalid)),
     }
 }
-fn server() -> Result<u64> {
-    connect(SERVER).map_err(|e| if e == Errno::NotFound { Errno::Unreachable } else { e })
-}
 
 impl Socket {
     /// Returns the second number of the answer, too.
-    fn open(op: u32, arg: u64, text: &str) -> Result<(Self, u64)> {
-        let server = server()?;
-        let (events, writer) = pipe().inspect_err(|_| {
-            let _ = close(server);
-        })?;
-        // Closes both if the request fails.
-        let mut s = Self { server, id: 0, events };
-        let result = ask(server, op, [arg, 0], writer, &mut Vec::from(text), text.len());
+    fn open(server: Rc<Server>, op: u32, arg: u64, text: &str) -> Result<(Self, u64)> {
+        let (events, writer) = pipe()?;
+        let mut s = Self { server, id: 0, events }; // closes the pipe if the request fails
+        let result = ask(&s.server, op, [arg, 0], writer, &mut Vec::from(text), text.len());
         close(writer)?;
         let ([id, other, _], _) = result?;
         s.id = id;
         Ok((s, other))
     }
     fn ask(&self, op: u32, arg: u64, data: &mut [u8], len: usize) -> Result<([u64; 3], usize)> {
-        ask(self.server, op, [self.id, arg], NO_HANDLE, data, len)
+        ask(&self.server, op, [self.id, arg], NO_HANDLE, data, len)
     }
     /// Try until it is no longer `Busy`.
     fn wait<R>(&self, timeout_ms: u64, mut attempt: impl FnMut() -> Result<R>) -> Result<R> {
@@ -90,7 +98,6 @@ impl Drop for Socket {
             let _ = self.ask(CLOSE, 0, &mut [], 0);
         }
         let _ = close(self.events);
-        let _ = close(self.server);
     }
 }
 
@@ -104,7 +111,7 @@ impl TcpStream {
     }
     /// Begin to connect. `wait_open` tells when it is done.
     pub fn start(to: SocketAddrV4) -> Result<Self> {
-        Ok(Self(Socket::open(CONNECT, address_to(to), "")?.0))
+        Ok(Self(Socket::open(Server::connect()?, CONNECT, address_to(to), "")?.0))
     }
     pub fn wait_open(&self, timeout_ms: u64) -> Result<()> {
         self.0.wait(timeout_ms, || self.0.ask(SEND, 0, &mut [], 0)).map(drop)
@@ -145,12 +152,12 @@ impl TcpListener {
     /// 0.0.0.0 stands for all addresses of this computer, 127.0.0.1 for programs
     /// on it, and port 0 for any that is free.
     pub fn bind(at: SocketAddrV4) -> Result<Self> {
-        let (socket, address) = Socket::open(LISTEN, address_to(at), "")?;
+        let (socket, address) = Socket::open(Server::connect()?, LISTEN, address_to(at), "")?;
         Ok(Self { socket, address: address_from(address) })
     }
     pub fn accept(&self, timeout_ms: u64) -> Result<(TcpStream, SocketAddrV4)> {
         self.socket.wait(timeout_ms, || {
-            let (stream, from) = Socket::open(ACCEPT, self.socket.id, "")?;
+            let (stream, from) = Socket::open(self.socket.server.clone(), ACCEPT, self.socket.id, "")?;
             Ok((TcpStream(stream), address_from(from)))
         })
     }
@@ -167,7 +174,7 @@ pub struct UdpSocket {
 impl UdpSocket {
     /// Port 0 stands for any that is free.
     pub fn bind(port: u16) -> Result<Self> {
-        let (socket, port) = Socket::open(UDP, port as u64, "")?;
+        let (socket, port) = Socket::open(Server::connect()?, UDP, port as u64, "")?;
         Ok(Self { socket, port: port as u16 })
     }
     /// Fails with `TooBig` above 1472 bytes. Datagrams can get lost.
@@ -188,7 +195,7 @@ pub struct Lookup(Socket);
 
 impl Lookup {
     pub fn start(name: &str) -> Result<Self> {
-        Ok(Self(Socket::open(RESOLVE, 0, name)?.0))
+        Ok(Self(Socket::open(Server::connect()?, RESOLVE, 0, name)?.0))
     }
     pub fn result(&self, timeout_ms: u64) -> Result<Vec<Ipv4Addr>> {
         let mut out = vec![0; 256];
@@ -206,16 +213,14 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Result<Vec<Ipv4Addr>> {
 
 /// How many milliseconds another computer takes to answer
 pub fn ping(to: Ipv4Addr, timeout_ms: u64) -> Result<u64> {
-    let (socket, _) = Socket::open(PING, address_to(SocketAddrV4::new(to, 0)), "")?;
+    let (socket, _) = Socket::open(Server::connect()?, PING, address_to(SocketAddrV4::new(to, 0)), "")?;
     let mut out = [0; 8];
     socket.receive(&mut out, timeout_ms)?;
     Ok(u64::from_le_bytes(out))
 }
 
 pub fn status() -> Result<Status> {
-    let server = server()?;
     let mut out = [0; Status::SIZE];
-    let result = ask(server, STATUS, [0; 2], NO_HANDLE, &mut out, 0);
-    close(server)?;
-    result.map(|_| Status::from_bytes(out))
+    ask(&*Server::connect()?, STATUS, [0; 2], NO_HANDLE, &mut out, 0)?;
+    Ok(Status::from_bytes(out))
 }

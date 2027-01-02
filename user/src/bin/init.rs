@@ -1,4 +1,4 @@
-//! The first program: runs the network server and the desktop, again if they
+//! The first program: runs the network server, and the desktop, again if they
 //! crash, or a shell on the serial console if there is no screen.
 #![no_std]
 #![no_main]
@@ -8,17 +8,21 @@ entry!(main);
 
 fn main(_: &str) -> i64 {
     let mut network = spawn("/bin/net", "");
-    while let Ok(desktop) = spawn("/bin/desktop", "") {
-        let code = loop {
-            match wait(0) {
-                Ok((pid, code)) if pid == desktop => break code,
-                Ok((pid, _)) if network == Ok(pid) => {
+    // Returns the exit code once the program ends.
+    let mut run = |path| {
+        let program = spawn(path, "")?;
+        loop {
+            match wait(0)? {
+                (pid, code) if pid == program => return Ok::<i64, Errno>(code),
+                (pid, _) if network == Ok(pid) => {
                     sleep_ms(500);
                     network = spawn("/bin/net", "");
                 }
                 _ => {}
             }
-        };
+        }
+    };
+    while let Ok(code) = run("/bin/desktop") {
         match code {
             0 => return 0, // shut down by the user
             2 => break,
@@ -27,5 +31,5 @@ fn main(_: &str) -> i64 {
         sleep_ms(500);
     }
     println!("no usable screen; starting a shell here");
-    spawn("/bin/sh", "").and_then(wait).map_or(1, |r| r.1)
+    run("/bin/sh").unwrap_or(1)
 }

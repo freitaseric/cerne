@@ -35,7 +35,7 @@ class Window:
 
 
 class Machine:
-    def __init__(self, disk, options, *extra, uefi=False, drive="if=ide"):
+    def __init__(self, disk, options, *extra, uefi=False, drive="if=ide", files=()):
         # Named pipes rather than a socket, which some sandboxes forbid
         self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
         for end in ("in", "out"):
@@ -43,7 +43,7 @@ class Machine:
         self.process = subprocess.Popen(
             ["./run.sh", "_uefi" if uefi else "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
              "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=os.environ | {"DRIVE": drive})
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=files, env=os.environ | {"DRIVE": drive})
         atexit.register(self.process.kill)
         # Opened for both directions, so that this does not wait for QEMU
         self.qmp = os.open(f"{self.pipe}.in", os.O_RDWR)

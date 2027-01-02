@@ -163,6 +163,7 @@ impl Net {
         }
         self.exchange();
     }
+    #[track_caller]
     fn until<R>(&mut self, limit: u64, mut f: impl FnMut(&mut Self) -> Option<R>) -> R {
         let end = self.now + limit;
         for _ in 0..3_000_000 {
@@ -228,6 +229,7 @@ impl Net {
     }
 
     /// A connection from 0 to 1: (its id there, its id here)
+    #[track_caller]
     fn connection(&mut self, port: u16) -> (u64, u64) {
         let (listener, _) = self.stacks[1].listen(at(1, port)).unwrap();
         let client = self.stacks[0].connect(at(1, port)).unwrap();
