@@ -35,13 +35,13 @@ class Window:
 
 
 class Machine:
-    def __init__(self, disk, options, *extra):
+    def __init__(self, disk, options, *extra, uefi=False):
         # Named pipes rather than a socket, which some sandboxes forbid
         self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
         for end in ("in", "out"):
             os.mkfifo(f"{self.pipe}.{end}")
         self.process = subprocess.Popen(
-            ["./run.sh", "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
+            ["./run.sh", "_uefi" if uefi else "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
              "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         atexit.register(self.process.kill)
@@ -185,13 +185,13 @@ class Machine:
             self._step(dx, dy)
             x, y = x - dx, y - dy
 
-    def button(self, down):
-        self._mouse({"type": "btn", "data": {"button": "left", "down": down}})
+    def button(self, down, button="left"):
+        self._mouse({"type": "btn", "data": {"button": button, "down": down}})
 
-    def click(self, x, y):
+    def click(self, x, y, button="left"):
         self.move(x, y)
-        self.button(True)
-        self.button(False)
+        self.button(True, button)
+        self.button(False, button)
         time.sleep(0.2)
 
     def drag(self, x, y, dx, dy):

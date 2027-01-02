@@ -1,5 +1,6 @@
-//! Devices without hardware: /dev/null and /dev/zero.
-use super::{CharDevice, Device, DeviceId, DeviceInfo, Driver, Probe};
+//! Devices without hardware: /dev/null and /dev/zero. Also /dev/input, which
+//! belongs to several drivers.
+use super::{input, CharDevice, Device, DeviceId, DeviceInfo, Driver, Probe};
 use abi::Errno;
 use alloc::sync::Arc;
 
@@ -35,6 +36,7 @@ impl Driver for VirtualDriver {
     fn probe(&self, _: &DeviceInfo, ctx: &mut Probe) -> Result<(), Errno> {
         ctx.add_device("null", Device::Char(Arc::new(Null)));
         ctx.add_device("zero", Device::Char(Arc::new(Zero)));
+        input::add(ctx);
         Ok(())
     }
 }

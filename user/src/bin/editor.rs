@@ -3,7 +3,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
-use user::ui::{color, key, rect, Event, Window, CH, CTRL, CW};
+use user::ui::{color, key, rect, text_width, Event, Window, CH, CTRL, CW};
 use user::*;
 
 entry!(main);
@@ -234,7 +234,7 @@ impl Editor {
             c.fill(rect(x, y, 2, CH), color::ACCENT);
         } else {
             let place = format!("{}:{}", self.row + 1, self.column + 1);
-            let at = width - MARGIN - place.len() as i32 * CW;
+            let at = width - MARGIN - text_width(&place);
             c.text(at, y, &place, color::FAINT);
             let ink = if self.warned || self.status.starts_with("NOT") { color::DANGER } else { color::INK };
             c.clipped(rect(0, TEXT_H, at - CW, STATUS_H)).text(MARGIN, y, &self.status, ink);

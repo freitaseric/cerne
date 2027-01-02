@@ -7,12 +7,13 @@ for heartwood, or core. Rename it as you like.)
 ## Try it
 
 You need [rustup](https://rustup.rs) and QEMU (`qemu-system-x86`), on macOS,
-Linux, or in WSL on Windows. The first build downloads the bare-metal Rust target.
+Linux, or in WSL on Windows. The first build downloads two more Rust targets.
 
     ./run.sh         # the desktop, in a window
     ./run.sh shell   # only a shell, in your terminal. Ctrl-A X quits
     ./run.sh test    # boots several times, runs the tests, uses the desktop
     ./run.sh cd x.iso  # the desktop, with this disc in the CD drive
+    ./run.sh uefi    # the desktop, started by UEFI firmware as on a real PC
     ./run.sh iso     # bootable image for GRUB; needs grub-mkrescue and xorriso
 
 The keyboard layout is Brazilian ABNT2; use `KEYMAP=us ./run.sh` for a US one.
@@ -30,6 +31,22 @@ it always starts from the disc, and `/disk` keeps your files and applications.
 On first use, open Apps > Installer, which sets up the empty disk.
 
 Tested with QEMU only.
+
+## Started by UEFI
+
+`./run.sh uefi` writes the image of a disk, `build/disk-boot.img`, and starts it
+with the UEFI firmware that comes with QEMU (on Linux, install OVMF). No GRUB is
+involved: `boot/` is our own loader. The disk has a GUID partition table with one
+FAT32 partition, which `esp/` writes:
+
+    EFI/BOOT/BOOTX64.EFI   the loader
+    cerne/kernel
+    cerne/options.txt      the kernel's command line
+    cerne/bin/             every file in here becomes a program in /bin
+
+The loader keeps the resolution that the firmware chose, unless the system cannot
+use it: it needs 32-bit RGB pixels, at most 4 million of them, below 4 GiB. If
+something is wrong, it says so on the screen.
 
 ## Your own applications
 
@@ -115,6 +132,8 @@ positions, starts again. There is no hot reload on Cerne itself.
       |                         drivers/              PCI, matching, resources
     mm/   frames -> page tables -> heap, stacks, user memory
     arch/ boot, interrupts, context switch: everything x86-specific
+      |
+    boot/                       UEFI loader, and what it tells the kernel
 
 A good reading order: `main.rs`, `arch/boot.s`, `mm/`, `sched.rs`, `syscall.rs`,
 `drivers/mod.rs`, `fs/mod.rs`.
@@ -123,6 +142,7 @@ A good reading order: `main.rs`, `arch/boot.s`, `mm/`, `sched.rs`, `syscall.rs`,
 
 | Area | Decision |
 |---|---|
+| Starting | By our own UEFI loader, or by any Multiboot 1 loader such as GRUB or QEMU's `-kernel`. Both end in `boot.s` and fill in the same `BootInfo` |
 | Kernel type | Hybrid: disk, keyboard and mouse drivers and the desktop are processes; the serial console, timer and file systems are in the kernel |
 | Isolation | One address space per process. No page is both writable and executable. Kernel code is read-only |
 | User pointers | Never followed directly. The kernel checks the process's page tables, then uses its own mapping |
@@ -157,6 +177,13 @@ other port. A disk driver answers the requests defined in `abi::block`. They mus
 be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
+**As a process, for a PCI device**: one line in `drivers/table.rs` and a program
+in `system/`. It gets the device's registers as memory, DMA, and interrupts by
+message (MSI). `docs/drivers.md` explains how to write one, with an example. When
+such a driver ends, the kernel first cuts the device off from memory, and only
+then frees the pages it was using. But without an IOMMU, a faulty driver can still
+have its device write anywhere while it runs.
+
 **In the kernel** (`drivers/virtual_devices.rs`, `serial.rs`): less work and
 faster, but a panic there stops the system.
 
@@ -166,16 +193,15 @@ long as with the same driver inside the kernel.
 ## What it does not do yet
 
 - **One CPU core.** The locks in `sync.rs` depend on this.
-- Which program drives which device is compiled into the kernel. New kinds
-  of driver process need some code in the kernel.
-- Driver processes get ports and interrupts, but no device memory and no DMA.
-  DMA would need an IOMMU to keep the isolation.
-- 4 GiB of RAM and 32-bit port-based PCI devices at most. No ACPI, USB, NVMe,
-  AHCI (SATA), network or sound. Keyboard and mouse have to be PS/2, or USB
-  that the BIOS presents as PS/2.
+- Which program drives which device is compiled into the kernel.
+- A driver that uses DMA is less isolated than others: there is no support for
+  an IOMMU, which would confine its device.
+- 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA), network or sound.
+  Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
 - No graphics acceleration. The resolution is fixed at boot. Windows cannot be
-  resized, and there is no clipboard, undo or text selection. The font covers
-  Western European languages only.
+  resized, and there is no undo or text selection. Programs can use a clipboard
+  (`Window::copy` and `paste`), but none of those included does so yet. The font
+  covers Western European languages only.
 - No users or file permissions, so any program can `kill` any other.
   Any program,
   installed ones included, can read `/dev/input` (what is typed) and all files.

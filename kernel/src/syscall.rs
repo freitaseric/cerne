@@ -8,7 +8,7 @@ use crate::sched::{self, Task};
 use crate::sync::{self, WaitQueue};
 use crate::{display, fs, pipe, process};
 use abi::{
-    DirEntry, Errno, Message, PollItem, Sys, MAX_MESSAGE, MAX_POLL, NAME_MAX, NO_HANDLE, O_READ, O_WRITE, PATH_MAX,
+    DirEntry, Errno, Message, PollItem, Sys, DRIVER_FD, MAX_MESSAGE, MAX_POLL, NAME_MAX, NO_HANDLE, O_READ, O_WRITE, PATH_MAX,
 };
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
@@ -139,6 +139,13 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
             write_numbers(me, c, &[total, free])
         }
         Sys::PrepareDisk => crate::prepare_disk(&path(me, a, b)?).map(|_| 0),
+        Sys::DmaAddress => {
+            // Endpoints do not travel, so only a driver has one with a device.
+            let Ok(Handle::Server(driver)) = me.handle(DRIVER_FD) else { return Err(Errno::Denied) };
+            let device = driver.0.device.as_ref().ok_or(Errno::Denied)?;
+            let Handle::Memory(memory) = me.handle(a)? else { return Err(Errno::BadFd) };
+            device.dma_address(&memory, b)
+        }
         Sys::Duplicate => me.set_handle(b, me.handle(a)?).map(|_| 0),
         Sys::Call => {
             let Handle::Client(endpoint) = me.handle(a)? else { return Err(Errno::BadFd) };
@@ -185,6 +192,8 @@ fn load(me: &Task, head: &Message) -> Result<Msg, Errno> {
     let mut handles = Vec::new();
     for fd in head.handles.into_iter().filter(|&h| h != NO_HANDLE) {
         match me.handle(fd)? {
+            // A device's registers stay with its driver, and end with it.
+            Handle::Memory(m) if matches!(*m, SharedMemory::Device { .. }) => return Err(Errno::Denied),
             h @ (Handle::File(_) | Handle::Memory(_)) => handles.push(h),
             _ => return Err(Errno::Denied),
         }

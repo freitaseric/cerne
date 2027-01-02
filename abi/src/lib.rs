@@ -6,8 +6,10 @@
 #![no_std]
 
 pub mod block;
+pub mod driver;
 pub mod gui;
 mod input;
+pub mod net;
 pub use input::InputEvent;
 
 macro_rules! numbered {
@@ -94,7 +96,10 @@ numbered!(Sys: u64 {
     /// (name, name_len): set up an empty disk, such as "disk0", as /disk.
     /// `Exists` if the disk is not empty or there is a /disk already.
     PrepareDisk = 33,
-    // 34 is taken by a feature in development.
+    /// (fd of memory from `CreateMemory`, page number) -> physical address, for
+    /// a device to read and write. Only for drivers of PCI devices, others get
+    /// `Denied`. See `driver`.
+    DmaAddress = 34,
     /// (path, path_len, new path, its length): move a file or directory within
     /// a file system; between two, `OtherFileSystem`. A file replaces a file of
     /// the new name, at once, even if the power fails; otherwise `Exists`.
@@ -226,7 +231,8 @@ pub const NO_HANDLE: u64 = u64::MAX;
 pub struct PollItem {
     pub fd: u64,
     /// Set to 1 if: a file, device or pipe can be read; the reader of a pipe
-    /// that we write to is gone; a server has a request; a client's server is gone.
+    /// that we write to is gone; a server has a request or, if it is a driver, an
+    /// interrupt; a client's server is gone.
     pub ready: u64,
 }
 

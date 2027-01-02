@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+pub mod driver;
 mod heap;
 pub mod ui;
 
@@ -155,6 +156,10 @@ pub fn map_memory(fd: u64, size: u64) -> Result<*mut u8> {
 /// Nothing may refer to this memory any more.
 pub unsafe fn unmap_memory(p: *mut u8) -> Result<()> {
     syscall(Sys::UnmapMemory, [p as u64, 0, 0, 0]).map(drop)
+}
+/// Physical address of a page of memory, for drivers.
+pub fn dma_address(fd: u64, page: u64) -> Result<u64> {
+    syscall(Sys::DmaAddress, [fd, page, 0, 0])
 }
 pub fn display() -> Result<(DisplayInfo, u64)> {
     let mut info = DisplayInfo::default();
