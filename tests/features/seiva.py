@@ -1,15 +1,16 @@
 """Editing in a program made with Seiva, apps/vitrine: types, selects, copies,
 pastes and undoes. What it copies is pasted into another program, whose title
 then tells what it was."""
-import os, subprocess, sys
+import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from qemu import Machine
+from packing import package
 
 DISK, BIN = "build/seiva.img", "target/x86_64-unknown-none/release"
 with open(DISK, "wb") as f:
     f.write(b"CERNEFMT")
     f.truncate(16 << 20)
-subprocess.run(["./app.sh", "package", "vitrine"], check=True)
+package("vitrine", "build/seiva-test")
 # It is not in /bin by itself. QEMU takes the last list of modules.
 programs = [p.removesuffix(".rs") for p in os.listdir("user/src/bin")] + os.listdir("system") + ["vitrine"]
 modules = ",".join(f"{BIN}/{p}" for p in programs if os.path.exists(f"{BIN}/{p}"))
@@ -97,6 +98,19 @@ try:
     m.key("ret")
     copied("um dois cãocão")
     print("ok  a context menu")
+
+    for page, title in (("Lista", "Vitrine"), ("Texto", CHANGED)):
+        m.press("menu Exibir")
+        m.press(page)
+        m.top(title)
+    for item in ("Selecionar tudo", "Recortar"):
+        m.press("menu Editar")
+        m.press(item)
+    m.press("menu Editar")
+    m.until(lambda: "Recortar" in m.names("disabled"), "nothing is left to cut")
+    m.press("Desfazer")
+    copied("um dois cãocão")
+    print("ok  its menus in the bar")
 
     m.key("ctrl", "s")
     m.top(SAVED)

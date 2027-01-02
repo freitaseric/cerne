@@ -1,6 +1,6 @@
 //! Windows: opening and closing them, their order and size, and the mouse on
 //! them.
-use super::{motion::Motion, Desktop};
+use super::{dock::DOCK_ROOM, menu::BAR_H, motion::Motion, programs::Program, Desktop};
 use alloc::string::String;
 use user::ui::{rect, Event, Rect};
 use user::*;
@@ -30,7 +30,10 @@ const DOUBLE_CLICK_MS: u64 = 400;
 pub struct Window {
     pub id: u64,
     pub pid: u64,
+    pub program: Program,
     pub title: String,
+    /// What the program sent with `gui::MENU`, which has been checked
+    pub menus: String,
     /// The program's part, without title bar
     pub at: Rect,
     pub pixels: *mut u8,
@@ -167,6 +170,8 @@ pub enum Grab {
     Resize(u64, (i32, i32), Rect, (i32, i32)),
     /// The program receives the motion.
     Inside(u64),
+    /// The pointer is choosing from the open menu.
+    Menu,
 }
 
 /// The pointer's looks over an edge
@@ -182,7 +187,7 @@ fn edge_shape(edge: (i32, i32)) -> u64 {
 impl Desktop {
     /// The part of the screen that windows can fill
     pub fn work_area(&self) -> Rect {
-        rect(0, 0, self.screen.w, self.panel().y)
+        rect(0, BAR_H, self.screen.w, self.screen.h - BAR_H - DOCK_ROOM)
     }
     /// The window that has the keyboard: the topmost that is not minimized
     pub fn focused(&self) -> Option<&Window> {
@@ -232,16 +237,19 @@ impl Desktop {
         let pixels = self.map_pixels(memory, w, h, 0)?;
         let (w, h) = (w as i32, h as i32);
         let id = self.next_id;
+        let program = self.started.iter().find(|s| s.0 == m.sender).map(|s| s.1.clone());
+        let program = program.unwrap_or_else(|| Program::of_process(m.sender));
+        self.starting = None;
         self.next_id += 1;
         let mut new = Window {
-            id, pid: m.sender, title, at: rect(0, 0, w, h), pixels, size: (w, h), events, options,
+            id, pid: m.sender, program, title, menus: String::new(), at: rect(0, 0, w, h), pixels, size: (w, h), events, options,
             size_sent: (w, h), size_unanswered: false, restore: None, minimized: false, shape: gui::shape::ARROW,
             motion: None, hover_sent: OUTSIDE, hover: OUTSIDE, hover_unread: false,
         };
         // The first of a few staggered places that no other window is in
         let (area, title) = (self.work_area(), new.title_height());
         let (right, bottom) = (area.x + area.w - w, area.y + area.h - h);
-        let place = |i: i32| ((60 + i * 56).min(right).max(area.x), (50 + i * 28).min(bottom).max(area.y + title));
+        let place = |i: i32| ((60 + i * 56).min(right).max(area.x), (area.y + 50 + i * 28).min(bottom).max(area.y + title));
         let free = |&(x, y): &(i32, i32)| !self.windows.iter().any(|w| (w.at.x, w.at.y) == (x, y));
         (new.at.x, new.at.y) = (0..8).map(place).find(free).unwrap_or(place(0));
         new.appear();
@@ -259,9 +267,7 @@ impl Desktop {
         let Some(i) = self.windows.iter().position(|w| w.id == id) else { return };
         let mut w = self.windows.remove(i);
         self.redraw(w.area());
-        if w.minimized {
-            self.redraw(self.panel());
-        } else if self.keyboard == Some(id) {
+        if self.keyboard == Some(id) {
             // Its program may wait for the end of the pipe.
             let _ = close(core::mem::replace(&mut w.events, NO_HANDLE));
             self.fade_out(w);
@@ -277,7 +283,6 @@ impl Desktop {
         if w.minimized {
             w.minimized = false;
             w.grow_from(place);
-            self.redraw(self.panel());
         }
         if self.keyboard != Some(id) {
             self.redraw(w.area());
@@ -293,7 +298,6 @@ impl Desktop {
         let place = self.minimized_place(id);
         self.window(id).unwrap().shrink_to(place);
         self.redraw(area);
-        self.redraw(self.panel());
         self.update_focus();
     }
 
@@ -432,6 +436,8 @@ impl Desktop {
                 let (x, y) = ((x - w.at.x) as i16, (y - w.at.y) as i16);
                 w.send(if button { Event::Drag { x, y } } else { Event::Up { x, y } });
             }
+            Grab::Menu if button => self.menu_motion(x, y),
+            Grab::Menu => self.menu_release(x, y),
         }
     }
     /// The button is no longer down.
@@ -452,10 +458,10 @@ impl Desktop {
         }
     }
 
-    /// The topmost window at a position, if it is not under the panel or the
-    /// menu, and which part of it
+    /// The topmost window at a position, if it is not under the bar, the Dock or
+    /// the menu, and which part of it
     fn window_at(&self, x: i32, y: i32) -> Option<(&Window, Part)> {
-        if self.panel().contains(x, y) || self.menu_area().contains(x, y) {
+        if [self.bar(), self.dock(), self.menu_area()].iter().any(|r| r.contains(x, y)) {
             return None;
         }
         self.windows.iter().rev().filter(|w| !w.minimized).find_map(|w| Some((w, w.part(x, y)?)))
@@ -467,7 +473,7 @@ impl Desktop {
         let arrow = (gui::shape::ARROW, None);
         match self.grab {
             Some(Grab::Resize(_, edge, ..)) => (edge_shape(edge), None),
-            Some(Grab::Move(..)) => arrow,
+            Some(Grab::Move(..) | Grab::Menu) => arrow,
             Some(Grab::Inside(id)) => self.windows.iter().find(|w| w.id == id).map_or(arrow, |w| (w.shape, None)),
             None => match self.window_at(x, y) {
                 Some((_, Part::Edge(dx, dy))) => (edge_shape((dx, dy)), None),

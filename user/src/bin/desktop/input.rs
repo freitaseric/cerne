@@ -46,6 +46,17 @@ impl Desktop {
         if !pressed {
             return;
         }
+        let ch = self.keymap.press(code, self.mods, self.alt_gr);
+        if self.menu.is_some() {
+            if self.mods & ALT == 0 {
+                return self.menu_key(code, ch);
+            }
+            self.close_menu();
+        }
+        if self.mods & CTRL != 0 && code == 0x3C {
+            // Ctrl+F2
+            return self.open_first_menu();
+        }
         if self.mods & ALT != 0 && code == key::TAB {
             // Also brings back minimized ones
             if let Some(w) = self.windows.first() {
@@ -58,7 +69,6 @@ impl Desktop {
             self.ask_to_close(self.focused().map_or(0, |w| w.id));
             return;
         }
-        let ch = self.keymap.press(code, self.mods, self.alt_gr);
         if let Some(w) = self.focused() {
             w.send(Event::Key { code, ch, mods: self.mods });
         }
@@ -80,23 +90,31 @@ impl Desktop {
                 self.drop_grab();
             }
         } else if pressed & RIGHT != 0 {
-            if self.close_menu().is_none() {
+            let closed = self.close_menu();
+            if self.dock().contains(x, y) {
+                self.dock_right_click(x, y);
+            } else if !closed {
                 self.window_right_click(x, y);
             }
         } else if e.state == 0 {
+            self.menu_motion(x, y);
             self.hover(x, y);
         }
-        if e.wheel != 0 {
+        if e.wheel != 0 && self.menu_area().contains(x, y) {
+            self.menu_wheel(e.wheel);
+        } else if e.wheel != 0 {
             self.window_wheel(e.wheel, x, y);
         }
     }
 
     fn click(&mut self, x: i32, y: i32) {
-        if self.menu_click(x, y) {
+        if self.menu_press(x, y) {
             return;
         }
-        if self.panel().contains(x, y) {
-            self.panel_click(x, y);
+        if self.bar().contains(x, y) {
+            self.bar_press(x, y);
+        } else if self.dock().contains(x, y) {
+            self.dock_click(x, y);
         } else {
             self.window_click(x, y);
         }
