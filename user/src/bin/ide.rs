@@ -8,7 +8,6 @@
 //! Arguments: "unit-pair,io-port,control-port" per channel, and optionally "test".
 #![no_std]
 #![no_main]
-use core::arch::asm;
 use user::io::{inb, outb, read_words, write_words};
 use user::*;
 
@@ -125,7 +124,7 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
                 ch.wait(true)?;
                 if chaos && i == 2 {
                     write_words(ch.io, &s[..200]);
-                    return Ok(fail_on_purpose(&buf[6..16], count));
+                    return Ok(Answer::Value(driver::fail_on_purpose(&buf[6..16], count)));
                 }
                 write_words(ch.io, s);
             }
@@ -134,22 +133,6 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
         }
         _ => Err(Errno::Invalid),
     }
-}
-
-/// For the tests: fail in the middle of a sector.
-fn fail_on_purpose(how: &[u8], count: u64) -> Answer {
-    match how.split(|&b| b == 0).next().unwrap() {
-        b"panic" => panic!("asked to panic"),
-        b"hang" => loop {
-            core::hint::spin_loop();
-        },
-        b"wild" => unsafe { (0xFFFF_FFFF_8010_0000 as *mut u8).write_volatile(0) },
-        b"port" => unsafe { asm!("out dx, al", in("dx") 0x3F8u16, in("al") 0u8) }, // the console's
-        _ => return Answer::Value(12345), // not a possible answer
-    }
-    // The access should have ended us. Claim success, which the test will find
-    // to be a lie.
-    Answer::Value(count)
 }
 
 impl Channel {

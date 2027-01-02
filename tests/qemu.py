@@ -35,7 +35,7 @@ class Window:
 
 
 class Machine:
-    def __init__(self, disk, options, *extra, uefi=False):
+    def __init__(self, disk, options, *extra, uefi=False, drive="if=ide"):
         # Named pipes rather than a socket, which some sandboxes forbid
         self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
         for end in ("in", "out"):
@@ -43,7 +43,7 @@ class Machine:
         self.process = subprocess.Popen(
             ["./run.sh", "_uefi" if uefi else "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
              "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=os.environ | {"DRIVE": drive})
         atexit.register(self.process.kill)
         # Opened for both directions, so that this does not wait for QEMU
         self.qmp = os.open(f"{self.pipe}.in", os.O_RDWR)
@@ -68,10 +68,10 @@ class Machine:
                 assert "error" not in answer, answer
                 return answer["return"]
 
-    def wait_for(self, text, seconds=60):
-        """Wait until the serial log contains `text`."""
+    def wait_for(self, text, seconds=60, start=0):
+        """Wait until the serial log contains `text`, at `start` or later."""
         end = time.time() + seconds
-        while text.encode() not in self.log:
+        while self.log.find(text.encode(), start) < 0:
             ready, _, _ = select.select([self.process.stdout], [], [], max(0, end - time.time()))
             data = os.read(self.process.stdout.fileno(), 65536) if ready else b""
             if not data:

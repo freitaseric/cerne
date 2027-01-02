@@ -19,7 +19,7 @@ mod virtual_devices;
 use crate::arch::interrupts;
 use crate::sync::{Mutex, SpinLock, WaitQueue};
 use abi::Errno;
-use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -246,6 +246,7 @@ pub fn report() -> String {
 /// nothing behind. Run by the test suite.
 pub fn self_test() {
     service::self_test();
+    large_reads();
     struct Greedy;
     impl Driver for Greedy {
         fn name(&self) -> &'static str {
@@ -264,4 +265,20 @@ pub fn self_test() {
     add_hardware(DeviceInfo { id: DeviceId::Platform("greedy-test"), location: "test".into(), bars: [0; 6], memory: [0; 6], irq: 0 });
     assert!(device("greedy").is_none(), "failed probe left a device behind");
     assert!(PORTS.lock().iter().all(|p| p.1 != "greedy-test"), "failed probe kept its ports");
+}
+
+/// Programs read one page at a time. Drivers have to get longer requests right, too.
+fn large_reads() {
+    for (name, device) in devices() {
+        let Device::Block(disk) = device else { continue };
+        let len = (disk.sectors() as usize).saturating_sub(1).min(256) * SECTOR;
+        let (mut large, mut small) = (vec![0; len], vec![0; len]);
+        if disk.is_removable() || disk.read(1, &mut large).is_err() {
+            continue;
+        }
+        for (i, part) in small.chunks_mut(SECTOR * 3).enumerate() {
+            disk.read(1 + 3 * i as u64, part).expect("reading again");
+        }
+        assert!(large == small, "{name}: the length of a request changes what is read");
+    }
 }

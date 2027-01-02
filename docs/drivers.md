@@ -30,7 +30,9 @@ One process runs per device. Two controllers mean two processes.
 ## 2. The program
 
 Copy `Cargo.toml` and `build.rs` from `system/edu/`, and change the name. A disk
-driver that handles one request at a time looks like this:
+driver can leave the requests to `serve_disks` and implement the trait `Disks`, as
+`system/nvme/` does. Written out, one that handles one request at a time looks
+like this:
 
 ```rust
 #![no_std]
@@ -87,9 +89,10 @@ fn main(args: &str) -> i64 {
    each page. Addresses are below 4 GiB today; program the upper half anyway.
 5. Be ready to die at any point. Nothing is saved between instances.
 6. A `Block` driver must answer within 15 seconds, or it is killed and the request
-   repeated; in test mode 1.5. Its units are 0 to 3 (`block::UNITS`): give them to
-   the disks that exist, without gaps. After 5 failures in a row without an
-   answered request, the kernel gives up.
+   repeated; in test mode 1.5. Its units are 0 to 3 (`block::UNITS`): a disk
+   must have the same one in every instance, or data ends up on the wrong disk.
+   So do not move the others up when one cannot be used. After 5 failures in a
+   row without an answered request, the kernel gives up.
 
 ## 4. Functions in `user::driver`
 
@@ -102,6 +105,8 @@ fn main(args: &str) -> i64 {
 - `next(&mut message, timeout_ms)`: waits for an interrupt and for requests at the
   same time. A request can be answered later: keep its token.
 - `answer(token, Ok([a, b, c]) or Err(e), data)`.
+- `serve_disks(&device, disks)`: answers the requests of `abi::block` with a type
+  that implements `Disks`, and fails on purpose when the tests ask for it.
 
 To wait for the device in the middle of a request, use
 `wait_interrupt(DRIVER_FD, timeout_ms)`; further requests stay in line.
@@ -123,7 +128,8 @@ with `NotFound` for a moment. The name then leads to the new instance.
 ## 6. Tests
 
 `tests/features/<name>.py` starts QEMU with the device:
-`Machine(disk, "init=/bin/sh", "-device", "nvme,...")`. Kill the driver in the
+`Machine(disk, "init=/bin/sh", "-device", "edu")`. For disks, `tests/disks.py` has
+the whole self-test on a PC without an IDE disk. Kill the driver in the
 middle of its work (`kill <name>` in the shell) and check the data and the free
 memory afterwards, as `tests/features/drivers.py` and `system/edu/src/test.rs` do.
 
