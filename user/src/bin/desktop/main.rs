@@ -77,6 +77,9 @@ struct Desktop {
     starting: Option<(String, u64)>,
     /// What was last written to the log and when, if tests have asked for it
     trace: Option<(String, u64)>,
+    /// The user wants the computer off or restarted: how, and until when the
+    /// programs have time to close their windows
+    ending: Option<(Power, u64)>,
     done: bool,
 }
 
@@ -121,6 +124,7 @@ fn main(_: &str) -> i64 {
         started: Vec::new(),
         starting: None,
         trace: options.split_whitespace().any(|o| o == "trace").then(|| (String::new(), 0)),
+        ending: None,
         done: false,
     };
     println!("desktop: {}x{}, keymap {layout}", info.width, info.height);
@@ -157,7 +161,11 @@ fn main(_: &str) -> i64 {
             }
         }
         d.serve(server, &mut buf);
+        d.done |= d.is_ending() && d.windows.is_empty();
         reap();
+    }
+    if let Some((how, _)) = d.ending {
+        let _ = power(how);
     }
     0
 }

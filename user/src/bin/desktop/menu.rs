@@ -13,7 +13,13 @@ use user::*;
 pub const BAR_H: i32 = 26;
 const SYSTEM: &str = "Cerne";
 const SHUT_DOWN: &str = "Shut down";
+const RESTART: &str = "Restart";
 const CONFIRM: &str = "Really?";
+/// If programs have been asked already and there are still windows
+const INSIST: &str = "Without saving?";
+/// How long programs may ask about unsaved work. After that, the user has
+/// changed their mind, and closing the last window does not end anything.
+const ENDING_MS: u64 = 30_000;
 
 const ROW: i32 = 24;
 const LINE_ROW: i32 = 9;
@@ -39,8 +45,8 @@ pub enum Action {
     ListPrograms,
     About,
     /// Ask whether to do that.
-    ShutDown,
-    ReallyShutDown,
+    End(Power),
+    ReallyEnd(Power),
 }
 
 #[derive(Clone, PartialEq)]
@@ -195,7 +201,8 @@ impl Desktop {
             Item::new("About this computer", Action::About),
             Item::new("Applications", Action::ListPrograms),
             Item::line(),
-            Item::new(SHUT_DOWN, Action::ShutDown),
+            Item::new(RESTART, Action::End(Power::Restart)),
+            Item::new(SHUT_DOWN, Action::End(Power::Off)),
         ];
         let mut all = vec![(SYSTEM.into(), system)];
         if let Some(w) = self.focused() {
@@ -370,9 +377,9 @@ impl Desktop {
         let Some(action) = self.menu.as_ref().and_then(|m| m.items[i].action.clone()) else { return };
         match action {
             Action::About => return self.change_items(about(self.screen)),
-            Action::ShutDown => {
+            Action::End(how) => {
                 let mut items = self.menu.as_ref().unwrap().items.clone();
-                items[i] = Item::new(CONFIRM, Action::ReallyShutDown);
+                items[i] = Item::new(if self.is_ending() { INSIST } else { CONFIRM }, Action::ReallyEnd(how));
                 return self.change_items(items);
             }
             _ => {}
@@ -398,8 +405,24 @@ impl Desktop {
                 self.list_programs(false);
                 self.with_menu(|m| m.step(1));
             }
-            Action::ReallyShutDown => self.done = true,
-            Action::About | Action::ShutDown => {}
+            Action::ReallyEnd(how) => self.end(how),
+            Action::About | Action::End(_) => {}
+        }
+    }
+    pub fn is_ending(&self) -> bool {
+        self.ending.is_some_and(|(_, until)| uptime_ms() < until)
+    }
+    /// Close all windows. The main loop ends once none is left: programs may ask
+    /// about unsaved work, and keep theirs. The second time, do not wait for them.
+    fn end(&mut self, how: Power) {
+        self.done = self.is_ending();
+        self.ending = Some((how, uptime_ms() + ENDING_MS));
+        let all: Vec<(u64, bool)> = self.windows.iter().map(|w| (w.id, w.minimized)).collect();
+        for (id, minimized) in all {
+            if minimized {
+                self.raise(id); // its question has to be seen
+            }
+            self.ask_to_close(id);
         }
     }
 
@@ -440,7 +463,7 @@ impl Desktop {
                 continue;
             }
             let chosen = menu.chosen == Some(i);
-            let danger = item.action == Some(Action::ReallyShutDown);
+            let danger = matches!(item.action, Some(Action::ReallyEnd(_)));
             if chosen {
                 c.round(r, 5, if danger { color::DANGER } else { color::ACCENT }, 255, None);
             }
