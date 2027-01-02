@@ -1,5 +1,5 @@
 //! Size, spacing, decoration and behavior of an element.
-use crate::state::Handler;
+use crate::{menu::Menu, state::Handler};
 use alloc::rc::Rc;
 
 pub(crate) type Pointer = Rc<dyn Fn(i32, i32, i32, i32)>;
@@ -46,8 +46,13 @@ pub struct Modifier {
     pub(crate) offset: (i32, i32),
     pub(crate) on_pointer: Option<Pointer>,
     pub(crate) on_key: Option<Rc<dyn Fn(u16)>>,
+    pub(crate) on_double_click: Option<Handler>,
+    pub(crate) context_menu: Option<Rc<dyn Fn(&mut Menu)>>,
+    pub(crate) autofocus: bool,
     /// Takes all input away from what is behind it
     pub(crate) modal: bool,
+    /// Lights up under the pointer, as what can be clicked does
+    pub(crate) lights_up: bool,
 }
 
 impl Modifier {
@@ -155,6 +160,21 @@ impl Modifier {
     /// keyboard.
     pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
+        self
+    }
+    /// Called at the second of two quick clicks. The first one is a click.
+    pub fn on_double_click(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_double_click = Some(Rc::new(f));
+        self
+    }
+    /// The menu that the right mouse button opens. `items` runs when it does.
+    pub fn context_menu(mut self, items: impl Fn(&mut Menu) + 'static) -> Self {
+        self.context_menu = Some(Rc::new(items));
+        self
+    }
+    /// Give it the keyboard when it appears.
+    pub fn autofocus(mut self) -> Self {
+        self.autofocus = true;
         self
     }
 }

@@ -26,9 +26,12 @@
 #[doc(hidden)]
 pub extern crate alloc;
 
+mod document;
 pub mod easing;
+mod image;
 mod layout;
 mod material;
+mod menu;
 mod modifier;
 mod platform;
 mod runtime;
@@ -38,6 +41,9 @@ pub mod storage;
 mod theming;
 mod ui;
 
+pub use document::{Document, Edit};
+pub use image::Image;
+pub use menu::Menu;
 pub use modifier::{Align, Arrange, Modifier};
 #[doc(hidden)]
 pub use platform::launch;
@@ -48,7 +54,7 @@ pub use runtime::{Content, TestWindow};
 #[cfg(target_os = "none")]
 #[doc(hidden)]
 pub use platform::set_argument;
-pub use platform::{argument, quit};
+pub use platform::{argument, edit, quit};
 pub use state::State;
 pub use saved::Saved;
 pub use theming::Theme;
@@ -64,27 +70,28 @@ pub mod theme {
 }
 
 pub mod prelude {
-    pub use crate::{easing, storage, theme, Align, Arrange, Modifier, Saved, State, Theme, Ui};
+    pub use crate::{easing, storage, theme, Align, Arrange, Document, Edit, Image, Menu, Modifier, Saved, State, Theme, Ui};
     pub use crate::{mix, rect, Canvas, Rect};
     pub use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
     extern crate alloc;
 }
 
 /// Define the application. `id` names the place where `storage` keeps its
-/// files; use the same as in cerne.txt.
+/// files; use the same as in cerne.txt. With `min_size: (w, h)` after `size`,
+/// the window can be resized, but not below that.
 #[macro_export]
 macro_rules! app {
-    (id: $id:expr, title: $title:expr, size: ($w:expr, $h:expr), content: $content:path $(,)?) => {
+    (id: $id:expr, title: $title:expr, size: ($w:expr, $h:expr), $(min_size: ($mw:expr, $mh:expr),)? content: $content:path $(,)?) => {
         #[cfg(target_os = "none")]
         #[no_mangle]
         extern "C" fn _start(args: *const u8, len: usize) -> ! {
             $crate::set_argument(unsafe { core::slice::from_raw_parts(args, len) });
-            $crate::launch($id, $title, $w, $h, $content);
+            $crate::launch($id, $title, ($w, $h), &[$(($mw, $mh))?], $content);
             $crate::user::exit(0)
         }
         #[cfg(not(target_os = "none"))]
         fn main() {
-            $crate::launch($id, $title, $w, $h, $content);
+            $crate::launch($id, $title, ($w, $h), &[$(($mw, $mh))?], $content);
         }
     };
 }

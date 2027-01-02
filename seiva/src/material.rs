@@ -1,9 +1,9 @@
 //! Components in the style of Material Design 3. As with the other elements,
 //! the caller owns the values.
-use crate::layout::Kind;
-use crate::{easing, mix, rect, Align, Arrange, Modifier, Ui};
+use crate::layout::{Field, Kind};
+use crate::{easing, mix, rect, Align, Arrange, Document, Modifier, Ui};
 use alloc::{rc::Rc, string::String, vec::Vec};
-use canvas::{key, CH};
+use canvas::{key, text_width, CH};
 use core::panic::Location;
 
 impl Ui<'_> {
@@ -238,11 +238,16 @@ impl Ui<'_> {
     /// calls `on_dismiss`.
     #[track_caller]
     pub fn dialog(&mut self, title: impl Into<String>, on_dismiss: impl Fn() + 'static, content: impl FnOnce(&mut Ui)) {
-        let t = self.theme;
         let key = self.place(Location::caller());
+        self.dialog_of(key, 280, title.into(), on_dismiss, content);
+    }
+    fn dialog_of(
+        &mut self, key: u64, width: i32, title: String, on_dismiss: impl Fn() + 'static, content: impl FnOnce(&mut Ui),
+    ) {
+        let t = self.theme;
         let children = self.inside(key, |ui| {
             let rise = ui.animate_entry(24, 200);
-            let m = Modifier::new().width(280).padding(24).gap(16).offset(0, rise).elevation(8);
+            let m = Modifier::new().width(width).padding(24).gap(16).offset(0, rise).elevation(8);
             // Clicks on the dialog itself must not reach what dismisses it.
             let m = m.background(t.surface_container).radius(t.radius).on_pointer(|_, _, _, _| {});
             ui.column(m, |ui| {
@@ -259,6 +264,64 @@ impl Ui<'_> {
         )];
         all.extend(children);
         self.add(key, m, Kind::Stack, all);
+    }
+    /// A dialog with a text and a button for each answer. The last answer is the
+    /// main one, which Enter chooses. `on_answer` gets the number of the answer,
+    /// or None if the dialog was dismissed. With one answer, it is a message.
+    #[track_caller]
+    pub fn ask(
+        &mut self, title: impl Into<String>, text: impl Into<String>, answers: &[&str],
+        on_answer: impl Fn(Option<usize>) + 'static,
+    ) {
+        let key = self.place(Location::caller());
+        let on_answer = Rc::new(on_answer);
+        let dismiss = on_answer.clone();
+        self.dialog_of(key, width_for(answers), title.into(), move || dismiss(None), |ui| {
+            ui.text(text);
+            ui.answers(answers, true, move |i| on_answer(Some(i)));
+        });
+    }
+    /// A dialog that asks for a line of text, such as a name. It begins as
+    /// `value`, all selected. `answers` are the button that cancels and the main
+    /// one; `on_answer` gets the text, or None.
+    #[track_caller]
+    pub fn prompt(
+        &mut self, title: impl Into<String>, value: &str, answers: [&str; 2],
+        on_answer: impl Fn(Option<String>) + 'static,
+    ) {
+        let key = self.place(Location::caller());
+        let on_answer = Rc::new(on_answer);
+        let dismiss = on_answer.clone();
+        self.dialog_of(key, width_for(&answers), title.into(), move || dismiss(None), |ui| {
+            let document = ui.remember(|| {
+                let mut d = Document::new(value);
+                d.select(0..value.len());
+                d
+            });
+            let (submit, button) = (on_answer.clone(), on_answer);
+            let done = move || document.with(|d| d.text().into());
+            let on_submit = Some(Rc::new(move || submit(Some(done()))) as crate::state::Handler);
+            let field = Field { document, hint: String::new(), many_lines: false, on_change: None, on_submit };
+            let key = ui.place(Location::caller());
+            ui.add_field(key, Modifier::new().fill_width().autofocus(), field);
+            ui.answers(&answers, false, move |i| button((i == 1).then(done)));
+        });
+    }
+    /// The buttons of a dialog
+    fn answers(&mut self, answers: &[&str], focus: bool, on_answer: impl Fn(usize) + 'static) {
+        let (t, on_answer) = (self.theme, Rc::new(on_answer));
+        self.row(Modifier::new().fill_width().gap(8).arrange(Arrange::End), |ui| {
+            for (i, answer) in answers.iter().enumerate() {
+                let f = on_answer.clone();
+                if i + 1 < answers.len() {
+                    ui.text_button(*answer, move || f(i));
+                    continue;
+                }
+                let mut m = Modifier::new().background(t.primary).on_click(move || f(i));
+                m.autofocus = focus;
+                ui.label_box(m, t.on_primary, (*answer).into());
+            }
+        });
     }
     /// A short message at the bottom. The application decides when it goes away.
     #[track_caller]
@@ -284,4 +347,9 @@ impl Ui<'_> {
         }
         value
     }
+}
+
+/// Of a dialog, for these buttons to fit next to each other
+fn width_for(answers: &[&str]) -> i32 {
+    (answers.iter().map(|a| text_width(a) + 28 + 8).sum::<i32>() + 40).max(320)
 }
