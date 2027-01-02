@@ -303,6 +303,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "netstack",
+ "package",
+ "user",
+]
+
+[[package]]
+name = "netstack"
+version = "0.1.0"
+dependencies = [
+ "abi",
+]
+
+[[package]]
 name = "nvme"
 version = "0.1.0"
 dependencies = [
