@@ -231,7 +231,7 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `nvme` or `usb`. It gets the device's registers as memory,
+in `system/`, such as `nvme`, `usb` or `audio`. It gets the device's registers as memory,
 DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
 with an example. When such a driver ends, the kernel first cuts the device off
 from memory, and only then frees the pages it was using. But without an IOMMU, a
@@ -249,7 +249,9 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI or sound. Disks need sectors of 512 bytes.
+- 4 GiB of RAM at most. No ACPI. Disks need sectors of 512 bytes.
+- Sound plays only through cards of the kind Intel HD Audio, on loudspeakers,
+  headphones or the line output. No recording, and nothing over HDMI or USB.
 - No TCP/IP yet. Programs can send and receive raw frames through a few of Intel's
   wired network cards (`system/ethernet/`, `abi::net`). Those built into most
   recent Intel PCs, such as the I219, are not among them.
