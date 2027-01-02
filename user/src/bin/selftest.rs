@@ -142,6 +142,9 @@ fn child(args: &str) -> i64 {
             "menus" => return windows_with_menus(&args["menus ".len()..]),
             "install" => return install_copies(n),
             "sse" => return sse(n),
+            "disk-stress" => return disk_stress(),
+            "disk-writer" => return disk_writer(),
+            "checksum" => return checksum(&args["checksum ".len()..]),
             "power" => return power(n),
             "write-pattern" => {
                 let fd = open("/disk/pattern", O_WRITE | O_CREATE | O_TRUNC).unwrap();
@@ -861,7 +864,9 @@ fn disk_driver() -> [u64; 3] {
     let n = read(fd, &mut buf).unwrap();
     close(fd).unwrap();
     let text = core::str::from_utf8(&buf[..n]).unwrap();
-    let line = text.lines().find(|l| l.starts_with("process ide running")).expect("no driver process");
+    // The machine has an IDE controller even if its disk is on another.
+    let find = |name: &str| text.lines().find(|l| l.strip_prefix("process ").is_some_and(|l| l.starts_with(name)));
+    let line = find("nvme running").or(find("ahci running")).or(find("ide running")).expect("no driver process");
     ["pid ", "starts ", "interrupts "]
         .map(|key| line.split(key).nth(1).unwrap().split(' ').next().unwrap().parse().unwrap())
 }
@@ -894,6 +899,86 @@ fn driver_failures() {
     }
     println!("    the driver was restarted {} times", disk_driver()[1] - starts);
 }
+
+/// For the tests of disk drivers: kill the driver again and again while another
+/// program writes files, then compare them.
+fn disk_stress() -> i64 {
+    let writer = spawn(ME, "disk-writer").unwrap();
+    let (mut kills, mut written) = (0, 0);
+    let code = loop {
+        sleep_ms(1);
+        let mut code = 0i64;
+        if syscall(Sys::TryWait, [writer, &raw mut code as u64, 0, 0]).is_ok() {
+            break code;
+        }
+        // Each has to do some work first: the kernel gives up on a driver that
+        // ends again and again without any.
+        let size = list_dir("/disk").unwrap().iter().map(|f| f.2).sum::<u64>();
+        if size != written {
+            written = size;
+            // Listing the files has waited for the driver. Now let it get into
+            // the middle of something.
+            sleep_ms(20 + kills * 37 % 90);
+            kills += kill(disk_driver()[0]).is_ok() as u64;
+        }
+    };
+    assert_eq!(code, 0, "writing failed");
+    let mut block = [0; 4096];
+    for n in 0..STRESS_FILES {
+        let fd = with_number("/disk/stress", n, |p| open(p, O_READ)).unwrap();
+        for k in 0..STRESS_BLOCKS {
+            assert_eq!(read(fd, &mut block), Ok(4096));
+            assert!((0..4096).all(|i| block[i] == stress_byte(n, k, i)), "file {n}, block {k} is damaged");
+        }
+        close(fd).unwrap();
+        with_number("/disk/stress", n, unlink).unwrap();
+    }
+    println!("files survived {kills} ends of the disk driver");
+    0
+}
+const STRESS_FILES: u64 = 3;
+/// More than the kernel's cache holds
+const STRESS_BLOCKS: usize = 600;
+fn stress_byte(file: u64, block: usize, i: usize) -> u8 {
+    (i * 31 + block * 7 + block / 256 * 3 + file as usize * 101) as u8
+}
+fn disk_writer() -> i64 {
+    let mut block = [0; 4096];
+    for n in 0..STRESS_FILES {
+        let fd = with_number("/disk/stress", n, |p| open(p, O_WRITE | O_CREATE | O_TRUNC)).unwrap();
+        for k in 0..STRESS_BLOCKS {
+            (0..4096).for_each(|i| block[i] = stress_byte(n, k, i));
+            write_all(fd, &block).unwrap();
+        }
+        close(fd).unwrap();
+    }
+    0
+}
+/// Adler-32 of a whole disk, read in the largest pieces
+fn checksum(path: &str) -> i64 {
+    let fd = open(path, O_READ).unwrap();
+    let mut buf = [0; MAX_MESSAGE];
+    let (mut a, mut b, mut len) = (1, 0, 0);
+    loop {
+        match read(fd, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                len += n;
+                for &byte in &buf[..n] {
+                    a = (a + byte as u32) % 65521;
+                    b = (b + a) % 65521;
+                }
+            }
+            Err(e) => {
+                println!("{path}: {e:?} at {len}");
+                return 1;
+            }
+        }
+    }
+    println!("{path}: {len} bytes, checksum {:08x}", b << 16 | a);
+    0
+}
+
 /// Look for a block on the raw disk, bypassing the file system and its cache.
 fn on_disk(block: &[u8; 4096]) -> bool {
     let fd = open("/dev/disk0", O_READ).unwrap();

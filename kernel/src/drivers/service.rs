@@ -268,11 +268,16 @@ struct RemoteDisk {
     sectors: Option<u64>,
 }
 
+/// Is the size in an answer to `INFO` one that can be counted in bytes?
+fn has_sane_size(info: &Msg) -> bool {
+    info.args[0] <= i64::MAX as u64 / SECTOR as u64
+}
+
 /// The disks that a block service offers, as (unit, disk).
 pub fn disks(service: &Arc<Service>) -> Result<Vec<(u64, Arc<dyn BlockDevice>)>, Errno> {
     let mut out: Vec<(u64, Arc<dyn BlockDevice>)> = Vec::new();
     for unit in 0..block::UNITS {
-        let info = service.request(&Msg { op: block::INFO, args: [unit, 0, 0], ..Msg::default() }, |_| true)?;
+        let info = service.request(&Msg { op: block::INFO, args: [unit, 0, 0], ..Msg::default() }, has_sane_size)?;
         let sectors = (info.args[1] == 0).then_some(info.args[0]);
         if sectors != Some(0) {
             out.push((unit, Arc::new(RemoteDisk { service: service.clone(), unit, sectors })));
@@ -295,7 +300,7 @@ impl BlockDevice for RemoteDisk {
     fn sectors(&self) -> u64 {
         self.sectors.unwrap_or_else(|| {
             let msg = Msg { op: block::INFO, args: [self.unit, 0, 0], ..Msg::default() };
-            self.service.request(&msg, |_| true).map_or(0, |a| a.args[0])
+            self.service.request(&msg, has_sane_size).map_or(0, |a| a.args[0])
         })
     }
     fn is_removable(&self) -> bool {
