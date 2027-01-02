@@ -94,7 +94,8 @@ numbered!(Sys: u64 {
     /// (fd, target): make `target` refer to what `fd` does
     Duplicate = 32,
     /// (name, name_len): set up an empty disk, such as "disk0", as /disk.
-    /// `Exists` if the disk is not empty or there is a /disk already.
+    /// `Exists` if the disk is not empty or there is a /disk already. `Denied` if
+    /// the system was started from the installation medium.
     PrepareDisk = 33,
     /// (fd of memory from `CreateMemory`, page number) -> physical address, for
     /// a device to read and write. Only for drivers of PCI devices, others get
@@ -110,6 +111,12 @@ numbered!(Sys: u64 {
     FileInfo = 36,
     /// (path, path_len, *mut DiskInfo): about the file system that holds the path
     DiskInfo = 37,
+    /// (name, name_len): erase a disk, such as "disk0", and install the system on
+    /// it. ALL ITS DATA IS LOST. Returns once this has begun; /sys/install tells
+    /// how it goes on. Only if the system was started from the installation
+    /// medium, and not for that medium or a removable disk: `Denied`. `NoSpace`
+    /// if the disk is too small, `Busy` while another installation is running.
+    InstallDisk = 38,
 });
 
 numbered!(Errno: i64 {

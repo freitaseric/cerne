@@ -1,12 +1,14 @@
 //! /sys: the kernel's state as text files, generated when read.
 use super::{Entry, Kind, Node};
-use crate::{drivers, mm, sched};
+use crate::{drivers, install, mm, sched};
 use abi::Errno;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 
 type Report = (&'static str, fn() -> String);
-const REPORTS: [Report; 4] =
-    [("options", crate::options), ("devices", drivers::report), ("memory", memory), ("tasks", sched::report)];
+const REPORTS: [Report; 5] = [
+    ("options", crate::options), ("devices", drivers::report), ("memory", memory), ("tasks", sched::report),
+    ("install", install::report),
+];
 
 fn memory() -> String {
     let (free, total) = mm::frame::stats();

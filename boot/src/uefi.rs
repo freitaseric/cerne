@@ -14,6 +14,7 @@ pub fn failed(status: Status) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 pub const LOADED_IMAGE: Guid = Guid(0x5B1B31A1, 0x9562, 0x11D2, [0x8E, 0x3F, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+pub const DEVICE_PATH: Guid = Guid(0x09576E91, 0x6D3F, 0x11D2, [0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 pub const FILE_SYSTEM: Guid = Guid(0x964E5B22, 0x6459, 0x11D2, [0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 pub const GRAPHICS: Guid = Guid(0x9042A9DE, 0x23DC, 0x4A38, [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]);
 pub const ACPI_2: Guid = Guid(0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0, 0x80, 0xC7, 0x3C, 0x88, 0x81]);
@@ -104,6 +105,29 @@ pub struct LoadedImage {
     _parent: Handle,
     _system: usize,
     pub device: Handle,
+}
+
+/// A device path is a row of these; the last one has the type `END`.
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct PathNode {
+    /// Type and subtype
+    pub kind: [u8; 2],
+    pub length: u16,
+}
+pub const END: u8 = 0x7F;
+pub const PARTITION: [u8; 2] = [4, 1];
+
+/// What follows a `PathNode` of the kind `PARTITION`
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct PartitionNode {
+    _number: u32,
+    _place: [u64; 2],
+    pub id: [u8; 16],
+    _format: u8,
+    /// 2: `id` is that of a GUID partition table.
+    pub id_kind: u8,
 }
 
 #[repr(C)]

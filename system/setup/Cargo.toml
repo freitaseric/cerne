@@ -1,0 +1,18 @@
+[package]
+name = "setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "setup"
+test = false
+bench = false
+
+[dependencies]
+esp = { path = "../../esp" }
+seiva = { path = "../../seiva" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+user = { path = "../../user" }

@@ -5,10 +5,15 @@ use crate::drivers::{self, BlockDevice, Device};
 use crate::sync::Mutex;
 use ::cfs::{Disk, ROOT};
 use abi::Errno;
-use alloc::{collections::BTreeMap, sync::{Arc, Weak}, vec::Vec};
+use alloc::{collections::BTreeMap, sync::{Arc, Weak}, vec, vec::Vec};
 use core::any::Any;
 
-pub use ::cfs::FORMAT_ME;
+/// The first sector of a disk that `mount` is to format
+pub fn marker() -> Vec<u8> {
+    let mut sector = vec![0; drivers::SECTOR];
+    sector[..8].copy_from_slice(::cfs::FORMAT_ME);
+    sector
+}
 
 struct Raw(Arc<dyn BlockDevice>);
 impl Disk for Raw {
@@ -27,7 +32,7 @@ impl Disk for Raw {
 }
 
 /// Seconds since 1970 by the computer's clock, 0 without one
-fn now() -> u64 {
+pub fn now() -> u64 {
     let Some(Device::Char(clock)) = drivers::device("clock") else { return 0 };
     let mut text = [0; 19];
     if clock.read(&mut text) != Ok(text.len()) {

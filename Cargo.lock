@@ -246,6 +246,7 @@ dependencies = [
  "abi",
  "boot",
  "cfs",
+ "esp",
  "font",
 ]
 
@@ -468,6 +469,15 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "setup"
+version = "0.1.0"
+dependencies = [
+ "esp",
+ "seiva",
+ "user",
 ]
 
 [[package]]

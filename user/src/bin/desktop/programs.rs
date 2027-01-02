@@ -2,13 +2,14 @@
 use alloc::{format, string::String, vec::Vec};
 use user::*;
 
-const SYSTEM: [(&str, &str); 6] = [
+const SYSTEM: [(&str, &str); 7] = [
     ("Terminal", "/bin/terminal"),
     ("Editor", "/bin/editor"),
     ("Files", "/bin/files"),
     ("Calculator", "/bin/calculator"),
     ("Monitor", "/bin/monitor"),
     ("Installer", "/bin/installer"),
+    ("Install Cerne", "/bin/setup"),
 ];
 const INSTALLED: &str = "/disk/apps";
 /// More than that are not listed.

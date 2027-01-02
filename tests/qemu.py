@@ -36,12 +36,14 @@ class Window:
 
 class Machine:
     def __init__(self, disk, options, *extra, uefi=False, drive="if=ide"):
+        """With None for the options, the machine starts from its disks."""
         # Named pipes rather than a socket, which some sandboxes forbid
         self.pipe, self.log = os.path.join(tempfile.mkdtemp(), "qmp"), b""
         for end in ("in", "out"):
             os.mkfifo(f"{self.pipe}.{end}")
         self.process = subprocess.Popen(
-            ["./run.sh", "_uefi" if uefi else "_qemu", disk, options + " trace", *extra, "-display", "none", "-serial", "stdio",
+            ["./run.sh", *(["_firmware", disk] if options is None else ["_uefi" if uefi else "_qemu", disk, options + " trace"]),
+             *extra, "-display", "none", "-serial", "stdio",
              "-chardev", f"pipe,id=qmp,path={self.pipe}", "-mon", "chardev=qmp,mode=control"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=os.environ | {"DRIVE": drive})
         atexit.register(self.process.kill)
