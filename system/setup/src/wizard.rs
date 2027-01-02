@@ -158,7 +158,12 @@ pub fn screen(ui: &mut Ui) {
                 let hint = "If another system starts, or none, choose the disk in the computer's boot menu or UEFI settings. Secure Boot has to be off.";
                 ui.text_with(Modifier::new().color(theme::FAINT), hint);
             },
-            |ui| ui.button("Close", seiva::quit),
+            |ui| {
+                ui.outlined_button("Close", seiva::quit);
+                ui.button("Restart", || {
+                    let _ = user::power(user::Power::Restart);
+                });
+            },
         ),
         Page::Impossible(why) => {
             frame(ui, "Cerne cannot be installed now", |ui| ui.text(why), |ui| ui.button("Close", seiva::quit))

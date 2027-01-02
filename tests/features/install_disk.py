@@ -312,13 +312,14 @@ try:
         m.type(disk + "\t\t\t ")
         m.top("Cerne is installed", 60)
         check_installed(path, MEDIUM)
-        m.type("\t ")
-        m.until(lambda: m.windows() == [], "closing the wizard")
         if disk != first:
+            m.type("\t ")
+            m.until(lambda: m.windows() == [], "closing the wizard")
             open_wizard()
             m.type("\t\t ")
             m.top("Choose a disk")
-    quit()
+    m.type("\t\t ")  # Restart, which ends QEMU here
+    assert m.end(60) == 0, "restarting"
     assert contents(MEDIUM) == before[MEDIUM] and contents(SMALL) == before[SMALL]
     print("ok  installed on a used disk and on an empty one")
 
