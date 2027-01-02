@@ -25,10 +25,11 @@ back. Files in `/disk` are kept in `build/disk.img`.
 ## In a virtual machine
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
-EFI), at least 64 MB of memory, a hard disk and a CD drive that are both **IDE**,
-and a **PS/2** mouse. Start it from the .iso. The system itself is not installed:
-it always starts from the disc, and `/disk` keeps your files and applications.
-On first use, open Apps > Installer, which sets up the empty disk.
+EFI), at least 64 MB of memory, a hard disk that is **IDE** or **NVMe**, a CD
+drive that is **IDE**, and a **PS/2** mouse. Start it from the .iso. The system
+itself is not installed: it always starts from the disc, and `/disk` keeps your
+files and applications. On first use, open Apps > Installer, which sets up the
+empty disk.
 
 Tested with QEMU only.
 
@@ -207,8 +208,8 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`. It gets the device's registers as memory, DMA, and interrupts by
-message (MSI). `docs/drivers.md` explains how to write one, with an example. When
+in `system/`, such as `nvme`. It gets the device's registers as memory, DMA, and
+interrupts by message (MSI). `docs/drivers.md` explains how to write one, with an example. When
 such a driver ends, the kernel first cuts the device off from memory, and only
 then frees the pages it was using. But without an IOMMU, a faulty driver can still
 have its device write anywhere while it runs.
@@ -225,7 +226,8 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA), network or sound.
+- 4 GiB of RAM at most. No ACPI, USB, AHCI (SATA), network or sound.
+  NVMe disks need sectors of 512 bytes.
   Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
 - No graphics acceleration. The resolution is fixed at boot. Only
   applications made with Seiva have text selection, undo and the clipboard; the
