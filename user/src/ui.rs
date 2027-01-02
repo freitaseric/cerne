@@ -118,6 +118,14 @@ impl Window {
         data.truncate(len);
         String::from_utf8(data).map_err(|_| Errno::Invalid)
     }
+    /// Give the window menus, in the form that `gui::MENU` describes. Choosing an
+    /// item arrives as `Event::Menu`.
+    pub fn set_menus(&self, menus: &str) -> Result<()> {
+        if menus.len() > MAX_MESSAGE {
+            return Err(Errno::TooBig);
+        }
+        self.ask(gui::MENU, [0; 2], NO_HANDLE, &mut String::from(menus).into_bytes(), menus.len()).map(drop)
+    }
     /// For `poll`
     pub fn events_fd(&self) -> u64 {
         self.events

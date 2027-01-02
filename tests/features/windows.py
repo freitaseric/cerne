@@ -9,7 +9,8 @@ with open(DISK, "wb") as f:
     f.write(b"CERNEFMT")
     f.truncate(16 << 20)
 RED, PAPER = "b3402e", "f7f5f0"
-TITLE_H, WORK_H = 28, 768 - 32
+TITLE_H, BAR_H = 28, 26
+WORK_H = 768 - BAR_H - 72
 
 
 def place(w):
@@ -66,7 +67,7 @@ try:
 
     zoom(small)
     w = m.top(f"F 1024x{WORK_H - TITLE_H}")
-    assert (w.x, w.y) == (0, TITLE_H)
+    assert (w.x, w.y) == (0, BAR_H + TITLE_H)
     framed(w)
     zoom(w)
     assert place(m.top("F 200x150")) == place(small)
@@ -80,19 +81,19 @@ try:
     w = m.top(half)
     assert w.x == 0
     framed(w)
-    pull(100, 10, *[(100, 0)] * 10)
+    pull(100, BAR_H + 10, *[(100, 0)] * 10)
     w = m.top(half)
     assert w.x == 512
     framed(w)
     # Its old size comes back when it is dragged off.
-    pull(600, 10, (-100, 100))
+    pull(600, BAR_H + 10, (-100, 100))
     w = m.top("F 200x150")
-    assert w.x < 500 < w.x + w.w and w.y - TITLE_H < 110 < w.y, place(w)
+    assert w.x < 500 < w.x + w.w and w.y - TITLE_H < BAR_H + 110 < w.y, place(w)
     print("ok  windows snap to the left and the right side")
 
     m.press("minimize F 200x150")
     m.top("Terminal")
-    assert [i[5] for i in m._scene() if i[0] == "minimized"] == ["F 200x150"]
+    assert m.names("minimized") == ["F 200x150"]
     m.type("selftest frame bare G &\n")
     m.top("G 300x200")
     m.press("restore F 200x150")

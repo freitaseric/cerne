@@ -28,7 +28,8 @@ back. Files in `/disk` are kept in `build/disk.img`.
 EFI), at least 64 MB of memory, a hard disk and a CD drive that are both **IDE**,
 and a **PS/2** mouse. Start it from the .iso. The system itself is not installed:
 it always starts from the disc, and `/disk` keeps your files and applications.
-On first use, open Apps > Installer, which sets up the empty disk.
+On first use, open Applications > Installer in the Dock, which sets up the empty
+disk.
 
 Tested with QEMU only.
 
@@ -165,9 +166,17 @@ has the drawing functions. `calculator.rs` is a good first example.
 - Editor: Ctrl+S save, Ctrl+O open, Ctrl+N new. UTF-8 text up to 1 MiB.
 - Windows: drag the title bar to move them, or to the left or right side of the
   screen to fill that half. Its buttons close, minimize and zoom; a double click
-  zooms, too. Alt+Tab switches, Alt+F4 closes. Minimized windows wait in the panel.
+  zooms, too. Alt+Tab switches, Alt+F4 closes.
 - Edges and corners can be dragged if the program allows it. Of those included,
   only the terminal does so far.
+- Dock: a click starts a program, brings its windows to the front, or restores one
+  that was minimized. A dot marks those that are open. The right button offers to
+  keep a program there, to open it once more and to quit it. Each process has its
+  own icon. Applications, at the end, lists all programs. What is kept in the Dock
+  is remembered in `/disk/data/desktop/dock`.
+- Menu bar: the active program's menus, which it sends with `Window::set_menus`,
+  after one that every program has. Ctrl+F2 opens the menus for the keyboard:
+  arrows, Enter, Esc. To shut down, open the Cerne menu.
 - Files: Enter opens, Backspace goes up, Del deletes.
 
 ## Drivers
