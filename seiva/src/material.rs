@@ -314,7 +314,9 @@ impl Ui<'_> {
             for (i, answer) in answers.iter().enumerate() {
                 let f = on_answer.clone();
                 if i + 1 < answers.len() {
-                    ui.text_button(*answer, move || f(i));
+                    // A text button in the color of the dialog
+                    let m = Modifier::new().background(t.surface_container).on_click(move || f(i));
+                    ui.label_box(m, t.primary, (*answer).into());
                     continue;
                 }
                 let mut m = Modifier::new().background(t.primary).on_click(move || f(i));
