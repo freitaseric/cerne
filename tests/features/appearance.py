@@ -4,12 +4,13 @@ the icons of installed applications."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from qemu import Machine
+from packing import package
 
 DISK, BIN, PIXELS = "build/appearance.img", "target/x86_64-unknown-none/release", "build/appearance.rgb"
 with open(DISK, "wb") as f:
     f.write(b"CERNEFMT")
     f.truncate(16 << 20)
-subprocess.run(["./app.sh", "package", "vitrine"], check=True)
+package("vitrine", "build/appearance")
 version = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
 host = next(line.split()[1] for line in version.splitlines() if line.startswith("host:"))
 subprocess.run(["cargo", "test", "-q", "-p", "vitrine", "--target", host], check=True,

@@ -7,13 +7,16 @@
 # ./app.sh test <id>      run its tests on this computer
 # ./app.sh package <id>   make the package build/<id>-<version>.cerne, and with
 #                         it build/<id>.iso. Insert that into the CD drive of a
-#                         virtual machine running Cerne: Files shows the package
+#                         virtual machine running Cerne: Files shows the package.
+#                         It is signed with your key, ~/.config/cerne/publisher.key
+#                         or the file $CERNE_KEY, which is made on first use.
+#                         A folder after the id takes the place of build
 set -euo pipefail
 cd "$(dirname "$0")"
 
 command=${1:-} id=${2:-}
 host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
-usage() { sed -n '2,10p' "$0"; exit 2; }
+usage() { sed -n '2,13p' "$0"; exit 2; }
 [ -n "$id" ] || usage
 [[ $id =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "The id may have lower-case letters, digits and dashes."; exit 2; }
 [ "$command" = new ] || [ -d "apps/$id" ] || { echo "There is no apps/$id. Create it: ./app.sh new $id"; exit 1; }
@@ -84,8 +87,8 @@ test)
     ${CARGO:-cargo} test --bins --tests -p "$id" --target "$(host)" ;;
 package)
     ${CARGO:-cargo} build --release -p "$id" ${CARGO_FLAGS:-}
-    mkdir -p build
+    mkdir -p "${3:-build}"
     ${CARGO:-cargo} run -q --release -p pack --target "$(host)" -- \
-        "apps/$id" "target/x86_64-unknown-none/release/$id" build ;;
+        "apps/$id" "target/x86_64-unknown-none/release/$id" "${3:-build}" ;;
 *) usage ;;
 esac

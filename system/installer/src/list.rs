@@ -43,7 +43,7 @@ pub fn screen(ui: &mut Ui) {
         if disc.get() != now {
             disc.set(now);
         }
-        let same = |a: &App, b: &App| a.manifest == b.manifest;
+        let same = |a: &App, b: &App| (&a.manifest, a.key) == (&b.manifest, b.key);
         if apps.with(|old| old.len() != list.len() || !old.iter().zip(&list).all(|(a, b)| same(a, b))) {
             apps.set(list);
         }
@@ -90,9 +90,9 @@ fn entry(ui: &mut Ui, app: App, finish: impl Fn(Result<String, String>) + Copy +
     ui.row(Modifier::new().fill_width().gap(8).align(Align::Center), |ui| {
         ui.column(Modifier::new().weight(1), |ui| {
             ui.text(format!("{}  {}", m.name, m.version));
-            if !m.publisher.is_empty() {
-                ui.text_with(Modifier::new().color(theme::FAINT), &*m.publisher);
-            }
+            let publisher = if m.publisher.is_empty() { "No publisher given" } else { &*m.publisher };
+            let key = app.key.map_or("not signed".to_string(), |k| format!("key {}", package::fingerprint(&k)));
+            ui.text_with(Modifier::new().color(theme::FAINT), format!("{publisher}\n{key}"));
         });
         let id = m.id.clone();
         if sure.get() {
