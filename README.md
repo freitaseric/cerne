@@ -26,9 +26,10 @@ back. Files in `/disk` are kept in `build/disk.img`.
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
 EFI), at least 64 MB of memory, a hard disk and a CD drive that are both **IDE**,
-and a mouse that is **PS/2** or on a **USB 3** (xHCI) controller. Start it from the .iso. The system itself is not installed:
-it always starts from the disc, and `/disk` keeps your files and applications.
-On first use, open Apps > Installer, which sets up the empty disk.
+and a mouse that is **PS/2** or on a **USB 3** (xHCI) controller. Start it from
+the .iso. The system itself is not installed: it always starts from the disc, and
+`/disk` keeps your files and applications. On first use, open Apps > Installer,
+which sets up the empty disk.
 
 Tested with QEMU only.
 
@@ -178,11 +179,11 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `system/usb`. It gets the device's registers as memory, DMA, and interrupts by
-message (MSI). `docs/drivers.md` explains how to write one, with an example. When
-such a driver ends, the kernel first cuts the device off from memory, and only
-then frees the pages it was using. But without an IOMMU, a faulty driver can still
-have its device write anywhere while it runs.
+in `system/`, such as `system/usb`. It gets the device's registers as memory,
+DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
+with an example. When such a driver ends, the kernel first cuts the device off
+from memory, and only then frees the pages it was using. But without an IOMMU, a
+faulty driver can still have its device write anywhere while it runs.
 
 **In the kernel** (`drivers/virtual_devices.rs`, `serial.rs`): less work and
 faster, but a panic there stops the system.
