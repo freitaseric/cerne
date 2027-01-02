@@ -80,6 +80,8 @@ struct Desktop {
     /// The user wants the computer off or restarted: how, and until when the
     /// programs have time to close their windows
     ending: Option<(Power, u64)>,
+    /// How much the keyboard and the mouse have sent, if there is a `trace`
+    inputs: usize,
     done: bool,
 }
 
@@ -125,6 +127,7 @@ fn main(_: &str) -> i64 {
         starting: None,
         trace: options.split_whitespace().any(|o| o == "trace").then(|| (String::new(), 0)),
         ending: None,
+        inputs: 0,
         done: false,
     };
     println!("desktop: {}x{}, keymap {layout}", info.width, info.height);
