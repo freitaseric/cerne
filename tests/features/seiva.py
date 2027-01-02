@@ -58,6 +58,13 @@ try:
     w = m.top(SAVED)
     print("ok  a shortcut changes the page, and the title follows")
 
+    white = [(w.w - 40, w.h // 2), (980, 400)]  # in the text, before and after
+    m.press(f"zoom {SAVED}")
+    m.until(lambda: m.windows()[-1].w == 1024 and m.pixel(*white[1]) == "ffffff", "its layout follows the window's size")
+    m.press(f"zoom {SAVED}")
+    m.until(lambda: m.windows()[-1].w == w.w and m.pixel(*w.at(*white[0])) == "ffffff", "and back")
+    print("ok  it can be resized")
+
     m.key("ctrl", "a")
     m.type("um dois cão")
     m.top(CHANGED)
