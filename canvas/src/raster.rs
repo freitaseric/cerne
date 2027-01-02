@@ -116,6 +116,38 @@ fn edge(cells: &mut [i32], area: Rect, from: Point, to: Point) {
     }
 }
 
+/// Corners of a line with its curves made straight. More would not be seen at
+/// the sizes of icons; they are left out.
+const CORNERS: usize = 160;
+
+/// The outlines of lines of this width along all parts of `path`. Those that
+/// end where they begin are closed.
+pub(crate) fn strokes(path: impl Fn(&mut dyn FnMut(Step)), width: i32, out: &mut dyn FnMut(Step)) {
+    let (mut points, mut n) = ([(0, 0); CORNERS], 0);
+    let mut end = |points: &[Point]| match points {
+        [a, .., z] if a == z => stroke(&points[1..], width, true, out),
+        [_, _, ..] => stroke(points, width, false, out),
+        _ => {}
+    };
+    path(&mut |step| {
+        let from = points[n.max(1) - 1];
+        let mut add = |p: Point| {
+            if n == 0 || points[n - 1] != p {
+                n = (n + 1).min(CORNERS);
+                points[n - 1] = p;
+            }
+        };
+        match step {
+            Step::Move(p) => {
+                end(&points[..n]);
+                (points[0], n) = (p, 1);
+            }
+            Step::Line(p) => add(p),
+            Step::Curve(a, b, p) => flatten(from, a, b, p, add),
+        }
+    });
+    end(&points[..n]);
+}
 /// The outline of a line of this width along `points`, with round ends and
 /// corners. `closed` joins its ends.
 pub(crate) fn stroke(points: &[Point], width: i32, closed: bool, out: &mut dyn FnMut(Step)) {

@@ -2,10 +2,12 @@
 //! window, on Cerne and elsewhere.
 #![no_std]
 
+mod icon;
 mod raster;
 mod text;
 
 pub use font::Face;
+pub use icon::Symbol;
 pub use text::{Style, BODY, CAPTION, HEADING, MONO, STRONG, TITLE};
 pub use font::{HEIGHT as FONT_H, WIDTH as FONT_W};
 

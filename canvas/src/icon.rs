@@ -3,11 +3,10 @@
 use crate::{blend, raster, raster::ONE, rect, Canvas, Rect};
 use raster::{Point, Step};
 
-/// Commands with numbers in between: `M x y` begins a shape, `L x y` and `C x y
-/// x y x y` go on with a line and a curve, `Z` closes a line. Whole shapes:
-/// `O x y radius` is a circle, `R x y w h radius` a rectangle with round
-/// corners. Shapes filled together must all run clockwise, and holes the other
-/// way: for those, `o` and `r`.
+/// Commands, each a letter and numbers: `Mx y` begins a shape, `Lx y` and `Cx y
+/// x y x y` go on with a line and a curve, `Z` goes back to the beginning.
+/// Whole shapes: `Ox y radius` is a circle, `Rx y w h radius` a rectangle with
+/// round corners. Shapes filled together must all run clockwise.
 type Path = &'static str;
 
 struct Shape {
@@ -29,6 +28,8 @@ const fn line(width: i32, color: u32, path: Path) -> Shape {
 
 /// Almost a rounded rectangle, but the bend of its corners begins slowly.
 const TILE: Path = "M84 0 L172 0 C232 0 256 24 256 84 L256 172 C256 232 232 256 172 256 L84 256 C24 256 0 232 0 172 L0 84 C0 24 24 0 84 0";
+/// The same, just inside of it
+const EDGE: Path = "M84 2 L172 2 C231 2 254 25 254 84 L254 172 C254 231 231 254 172 254 L84 254 C25 254 2 231 2 172 L2 84 C2 25 25 2 84 2";
 const WHITE: u32 = 0xFFFF_FFFF;
 const GEAR: [Path; 2] = [
     "O128 128 45",
@@ -186,6 +187,8 @@ impl Canvas<'_> {
         for shape in icon(name) {
             self.shape(at, shape);
         }
+        // Light ones need an edge on a light background.
+        self.shape(at, &line(3, 0x2000_0000, EDGE));
     }
     /// A symbol that fills most of `at`, which should be a square
     pub fn symbol(&mut self, at: Rect, symbol: Symbol, color: u32) {
@@ -200,7 +203,7 @@ impl Canvas<'_> {
         let at = self.physical(at);
         // 256ths of a field that is `w` pixels wide are `w` 256ths of a pixel.
         let place = |p: Point| (at.x * ONE + p.0 * at.w, at.y * ONE + p.1 * at.h);
-        let outline = |out: &mut dyn FnMut(Step)| steps(shape.path, shape.width, &mut |step| {
+        let outline = |out: &mut dyn FnMut(Step)| steps(shape.path, &mut |step| {
             out(match step {
                 Step::Move(p) => Step::Move(place(p)),
                 Step::Line(p) => Step::Line(place(p)),
@@ -209,7 +212,7 @@ impl Canvas<'_> {
         });
         let width = shape.width * at.w;
         let (top, bottom) = shape.colors;
-        raster::fill(seen, |out| if shape.width > 0 { strokes(&outline, width, out) } else { outline(out) }, |x, y, cover| {
+        raster::fill(seen, |out| if width > 0 { raster::strokes(&outline, width, out) } else { outline(out) }, |x, y, cover| {
             let color = blend(top, bottom, ((y - at.y) * 256 / at.h) as u32);
             let alpha = top >> 24;
             let p = &mut self.pixels[(y * self.w + x) as usize];
@@ -218,29 +221,81 @@ impl Canvas<'_> {
     }
 }
 
-/// Read a path. Circles become rings if it is for a line of some width.
-fn steps(path: Path, width: i32, out: &mut dyn FnMut(Step)) {
-    let mut commands = path.split_inclusive(|c: char| c.is_ascii_alphabetic());
-    let mut command = commands.next().unwrap_or("");
-    while let Some(c) = command.chars().next_back() {
-        // What follows, up to and with the next command
-        let rest = commands.next().unwrap_or("");
-        let mut n = [0; 6];
-        let numbers = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic()).split_ascii_whitespace();
-        n.iter_mut().zip(numbers).for_each(|(n, t)| *n = t.parse().unwrap());
-        let [a, b, c1, d, e, f] = n;
-        match c {
-            'M' => out(Step::Move((a, b))),
-            'L' => out(Step::Line((a, b))),
-            'C' => out(Step::Curve((a, b), (c1, d), (e, f))),
-            'O' | 'o' if width > 0 => {
-                rounded(rect(a, b, 0, 0).grow(c1 + width / 2), c1 + width / 2, false, out);
-                rounded(rect(a, b, 0, 0).grow(c1 - width / 2), c1 - width / 2, true, out);
+fn steps(path: Path, out: &mut dyn FnMut(Step)) {
+    let (mut words, mut start) = (path.split_ascii_whitespace(), (0, 0));
+    while let Some(word) = words.next() {
+        let (command, first) = word.split_at(1);
+        let mut first = Some(first);
+        let mut number = || first.take().or_else(|| words.next()).and_then(|n| n.parse().ok()).expect("a number");
+        match command {
+            "M" => {
+                start = (number(), number());
+                out(Step::Move(start));
             }
-            'O' | 'o' => rounded(rect(a, b, 0, 0).grow(c1), c1, c == 'o', out),
-            'R' | 'r' => rounded(rect(a, b, c1, d), e, c == 'r', out),
-            _ => {} // Z is for `strokes`
+            "L" => out(Step::Line((number(), number()))),
+            "C" => out(Step::Curve((number(), number()), (number(), number()), (number(), number()))),
+            "Z" => out(Step::Line(start)),
+            "O" => {
+                let (x, y, radius) = (number(), number(), number());
+                rounded(rect(x, y, 0, 0).grow(radius), radius, out);
+            }
+            _ => {
+                let r = rect(number(), number(), number(), number());
+                rounded(r, number(), out);
+            }
         }
-        command = rest;
+    }
+}
+fn rounded(r: Rect, radius: i32, out: &mut dyn FnMut(Step)) {
+    // This makes a curve close to a quarter of a circle.
+    let k = radius - (radius * 565 + 512) / 1024;
+    let (x, y) = (r.x + r.w, r.y + r.h);
+    out(Step::Move((r.x + radius, r.y)));
+    out(Step::Line((x - radius, r.y)));
+    out(Step::Curve((x - k, r.y), (x, r.y + k), (x, r.y + radius)));
+    out(Step::Line((x, y - radius)));
+    out(Step::Curve((x, y - k), (x - k, y), (x - radius, y)));
+    out(Step::Line((r.x + radius, y)));
+    out(Step::Curve((r.x + k, y), (r.x, y - k), (r.x, y - radius)));
+    out(Step::Line((r.x, r.y + radius)));
+    out(Step::Curve((r.x, r.y + k), (r.x + k, r.y), (r.x + radius, r.y)));
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{vec, vec::Vec};
+
+    const ICONS: [&str; 15] = ["terminal", "files", "editor", "settings", "monitor", "calculator", "clock", "installer", "store",
+        "music", "photos", "network", "trash", "applications", "something else"];
+
+    fn drawn(size: i32, clip: Rect, draw: impl FnOnce(&mut Canvas)) -> Vec<u32> {
+        let mut pixels = vec![0x123456; (size * size) as usize];
+        draw(&mut Canvas::new(&mut pixels, size, size).clipped(clip));
+        pixels
+    }
+
+    #[test]
+    fn icons_and_symbols_stay_in_their_place_at_all_sizes() {
+        for size in [1, 16, 24, 40, 77, 128, 256] {
+            let (all, at) = (size + 8, rect(4, 4, size, size));
+            let mut seen = Vec::new();
+            let mut check = |draw: &dyn Fn(&mut Canvas)| {
+                let whole = drawn(all, rect(0, 0, all, all), draw);
+                for (i, &p) in whole.iter().enumerate() {
+                    let i = i as i32;
+                    assert!(p == 0x123456 || at.contains(i % all, i / all), "{size}");
+                }
+                // In parts, as when something in front of it moves
+                let half = rect(0, 0, all, all / 2);
+                let part = drawn(all, half, draw);
+                assert!(part[..(all * (all / 2)) as usize] == whole[..(all * (all / 2)) as usize], "{size}");
+                assert!(size < 16 || !seen.contains(&whole), "two look the same");
+                seen.push(whole);
+            };
+            ICONS.iter().for_each(|name| check(&|c| c.icon(at, name)));
+            Symbol::ALL.iter().for_each(|&s| check(&|c| c.symbol(at, s, 0xFFFFFF)));
+        }
     }
 }
