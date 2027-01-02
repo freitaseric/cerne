@@ -824,7 +824,7 @@ fn disk_stress() -> i64 {
     let writer = spawn(ME, "disk-writer").unwrap();
     let (mut kills, mut written) = (0, 0);
     let code = loop {
-        sleep_ms(20 + kills * 37 % 90);
+        sleep_ms(1);
         let mut code = 0i64;
         if syscall(Sys::TryWait, [writer, &raw mut code as u64, 0, 0]).is_ok() {
             break code;
@@ -834,6 +834,9 @@ fn disk_stress() -> i64 {
         let size = list_dir("/disk").unwrap().iter().map(|f| f.2).sum::<u64>();
         if size != written {
             written = size;
+            // Listing the files has waited for the driver. Now let it get into
+            // the middle of something.
+            sleep_ms(20 + kills * 37 % 90);
             kills += kill(disk_driver()[0]).is_ok() as u64;
         }
     };

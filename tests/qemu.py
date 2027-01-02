@@ -194,6 +194,12 @@ class Machine:
         self.button(False, button)
         time.sleep(0.2)
 
+    def double_click(self, x, y):
+        self.move(x, y)
+        for down in True, False, True, False:  # without a pause: there is a time limit
+            self.button(down)
+        time.sleep(0.2)
+
     def drag(self, x, y, dx, dy):
         self.move(x, y)
         self.button(True)

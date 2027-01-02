@@ -82,10 +82,7 @@ try:
     print("ok  undoing and doing again")
 
     # The text begins at (24, 142); a letter is 8 wide.
-    x, y = w.at(24 + 4 * 8, 150)
-    m.click(x, y)
-    m.button(True)
-    m.button(False)
+    m.double_click(*w.at(24 + 4 * 8, 150))
     m.key("ctrl", "x")
     copied("um  cãocão")
     m.key("ctrl", "z")
