@@ -10,8 +10,10 @@ pub const PRESENT: u32 = 2;
 pub const TITLE: u32 = 3;
 /// args: id
 pub const CLOSE: u32 = 4;
-/// args: id, width, height. handles: pixel memory of that size, as for `OPEN`.
-/// The answer to `Event::Resize`. Until then, the old pixels stay in use.
+/// args: id, width, height. handles: pixel memory of that size, as for `OPEN`,
+/// with the new picture already in it. The answer to `Event::Resize`, which is
+/// sent again only after this, with the latest size. Until then, the old pixels
+/// stay in use. `Invalid` for windows without `RESIZABLE`.
 pub const RESIZE: u32 = 5;
 /// args: id, one of `shape`: the pointer's looks over this window.
 pub const POINTER: u32 = 6;
@@ -44,7 +46,8 @@ pub const MAX_HEIGHT: u64 = 2048;
 pub const MAX_TITLE: usize = 256;
 
 // Options for `OPEN`, to be combined with |. None of them: a window of fixed
-// size with a title bar. `Invalid` if the desktop does not know one.
+// size with a title bar. `Invalid` if the desktop does not know one, or if the
+// window is smaller than its smallest size.
 /// The program answers `Event::Resize`.
 pub const RESIZABLE: u64 = 1;
 pub const NO_TITLE_BAR: u64 = 2;
