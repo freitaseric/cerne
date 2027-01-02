@@ -228,6 +228,19 @@ impl<'a> Canvas<'a> {
             core::ptr::copy_nonoverlapping(src, self.row(y, r.x, r.w).as_mut_ptr(), r.w as usize);
         }
     }
+    /// Draw a picture of `at.w * scale()` pixels per row over what is there.
+    /// Pixels are 0xAARRGGBB.
+    pub fn picture(&mut self, at: Rect, pixels: &[u32]) {
+        let r = self.physical(at.intersect(self.clip));
+        let at = self.physical(at);
+        assert!(pixels.len() >= (at.w * at.h) as usize);
+        for y in r.y..r.y + r.h {
+            let from = &pixels[((y - at.y) * at.w + r.x - at.x) as usize..];
+            for (to, &p) in self.row(y, r.x, r.w).iter_mut().zip(from) {
+                *to = if p >> 24 == 255 { p & 0xFFFFFF } else { mix(*to, p, p >> 24) };
+            }
+        }
+    }
     pub fn button(&mut self, r: Rect, label: &str, down: bool) {
         self.fill(r, if down { color::SELECTED } else { color::PANEL });
         self.frame(r, color::LINE);
