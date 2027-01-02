@@ -117,7 +117,7 @@ impl Resampler {
                 l += f[0] as i64 * w as i64;
                 r += f[1] as i64 * w as i64;
             }
-            [(l / ONE) as i32, (r / ONE) as i32]
+            [(l >> ONE.ilog2()) as i32, (r >> ONE.ilog2()) as i32]
         };
         self.phase += self.step;
         let on = self.phase / self.phases;

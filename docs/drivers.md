@@ -123,7 +123,9 @@ To wait for other descriptors as well, call `wait_interrupt(DRIVER_FD, 0)` and
 When the driver restarts, calls fail with `PeerGone`; connect again, which fails
 with `NotFound` for a moment. The name then leads to the new instance.
 
-`abi::net` describes the messages of network cards.
+`abi::net` describes the messages of network cards, and `abi::audio` those of sound
+cards. For sound, programs use `user::audio`. `system/audio/` is an example of a
+driver that serves several programs at once, and notices when one ends.
 
 ## 6. Tests
 

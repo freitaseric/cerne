@@ -144,10 +144,14 @@ fn connections(link: &mut impl Link, node: u32) -> Vec<u32> {
     let length = link.ask(node, PARAMETER | LIST_LENGTH);
     let (bits, count) = (if length & 0x80 != 0 { 16 } else { 8 }, length & 0x7F);
     let mut out: Vec<u32> = Vec::new();
+    let mut word = 0;
     for i in 0..count {
-        let word = link.ask(node, CONNECTIONS | i);
-        // An answer has this entry and those after it, up to a multiple of 32 bits.
-        let entry = word >> (i % (32 / bits) * bits) & ((1 << bits) - 1);
+        // An answer has as many entries as fit into 32 bits.
+        let place = i % (32 / bits);
+        if place == 0 {
+            word = link.ask(node, CONNECTIONS | i);
+        }
+        let entry = word >> (place * bits) & ((1 << bits) - 1);
         let (is_range, to) = (entry >> (bits - 1) != 0, entry & ((1 << (bits - 1)) - 1));
         match out.last() {
             Some(&from) if is_range && to > from && to < MAX_WIDGETS => out.extend(from + 1..=to),

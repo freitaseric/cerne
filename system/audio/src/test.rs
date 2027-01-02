@@ -65,6 +65,9 @@ pub fn main(args: &str) -> i64 {
                 play(&mut s, &mut tone, 100, 48_000);
             }
         }
+        "busy" => loop {
+            core::hint::spin_loop();
+        },
         // For trying it by hand: volume [0-100]
         "volume" => match rest.parse() {
             Ok(v) => println!("{:?}", set_system_volume(v)),
@@ -108,12 +111,15 @@ fn tones() {
 
 fn together() {
     mark(2);
-    let child = spawn("/bin/audio", "tone 440").unwrap();
+    // And others that leave the driver little time
+    let children = ["tone 440", "busy", "busy", "busy"].map(|args| spawn("/bin/audio", args).unwrap());
     let mut s = Stream::open(48_000, 1).unwrap();
     play(&mut s, &mut Tone::new(48_000, &[1000], 8000.0), 800, 48_000);
     s.finish().unwrap();
-    kill(child).unwrap();
-    wait(child).unwrap();
+    for child in children {
+        kill(child).unwrap();
+        wait(child).unwrap();
+    }
     println!("ok  two programs");
 }
 
