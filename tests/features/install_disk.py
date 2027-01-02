@@ -110,6 +110,7 @@ def check_installed(path, medium):
     want.pop("NvVars", None)  # see `contents`
     want["cerne/options.txt"] = want["cerne/options.txt"].replace(b"medium ", b"")
     found = files(disk, start)
+    found.pop("NvVars", None)  # the disk may have been there while another one was started
     assert found.keys() == want.keys() and "EFI/BOOT/BOOTX64.EFI" in found and "cerne/bin/desktop" in found
     assert found == want and b"medium" not in found["cerne/options.txt"]
     assert disk.read(data)[:8] == b"CERNEFS2"
