@@ -7,7 +7,7 @@ mod raster;
 mod text;
 
 pub use font::Face;
-pub use icon::Symbol;
+pub use icon::{Symbol, ICONS};
 pub use text::{Style, BODY, CAPTION, HEADING, MONO, STRONG, TITLE};
 pub use font::{HEIGHT as FONT_H, WIDTH as FONT_W};
 

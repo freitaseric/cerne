@@ -4,7 +4,7 @@ use seiva::prelude::*;
 
 seiva::app! { id: "vitrine", title: "Vitrine", size: (420, 560), min_size: (380, 320), content: vitrine }
 
-const PAGINAS: [&str; 5] = ["Controles", "Texto", "Lista", "Imagens", "Animação"];
+const PAGINAS: [&str; 6] = ["Controles", "Texto", "Lista", "Imagens", "Animação", "Aparência"];
 const ARQUIVO: &str = "notas.txt";
 const EXEMPLO: &str = "Selecione com o mouse, ou com Shift e as setas.\n\
     Dois cliques selecionam uma palavra.\n\n\
@@ -67,7 +67,7 @@ fn vitrine(ui: &mut Ui) {
             // Com espaço, as páginas vão para o lado.
             let larga = ui.window_size().0 >= 640;
             if !larga {
-                ui.tabs(&PAGINAS, pagina.get().min(4), move |p| pagina.set(p));
+                ui.tabs(&PAGINAS, pagina.get().min(5), move |p| pagina.set(p));
             }
             ui.row(Modifier::new().fill_width().weight(1), |ui| {
                 if larga {
@@ -81,6 +81,7 @@ fn vitrine(ui: &mut Ui) {
                     2 => lista(ui, m, item, aviso),
                     3 => ui.scroll_column(m.padding(16).gap(14), imagens),
                     4 => ui.scroll_column(m.padding(16).gap(14), animacao),
+                    5 => ui.scroll_column(m.padding(16).gap(14), aparencia),
                     _ => ui.scroll_column(m.padding(16).gap(14), |ui| controles(ui, nome, pergunta, aviso)),
                 }
             });
@@ -267,4 +268,54 @@ fn animacao(ui: &mut Ui) {
     ui.grid(3, 6, 8, |ui, i| {
         ui.card(Modifier::new().fill_width(), |ui| ui.title(format!("{}", i + 1)));
     });
+}
+
+fn aparencia(ui: &mut Ui) {
+    let apagado = ui.theme().on_surface_variant;
+    ui.column(Modifier::new().gap(4), |ui| {
+        ui.title("Título: Avião, Tábua");
+        ui.heading("Cabeçalho: Configurações do sistema");
+        ui.text("Texto: a rápida raposa marrom, 1.234,56");
+        ui.text_with(Modifier::new().style(style::STRONG), "Destaque: a rápida raposa marrom");
+        ui.caption("Legenda: explica o que está acima");
+        ui.text_with(Modifier::new().mono(), "Código: if x != 0 { O0 Il1 }");
+        let m = Modifier::new().width(240).one_line().color(apagado);
+        ui.text_with(m, "Uma linha só, cortada onde o espaço acaba");
+    });
+    ui.grid(5, seiva::ICONS.len() + 1, 8, |ui, i| {
+        ui.column(Modifier::new().fill_width().gap(2).align(Align::Center), |ui| {
+            // O último é o de programas sem ícone próprio.
+            let nome = seiva::ICONS.get(i).copied().unwrap_or("outros");
+            ui.icon(Modifier::new().size(48, 48), nome);
+            ui.caption(nome);
+        });
+    });
+    ui.row(Modifier::new().gap(8).align(Align::Center), |ui| {
+        for s in Symbol::ALL {
+            ui.symbol(Modifier::new(), s);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seiva::TestWindow;
+
+    /// tests/features/appearance.py espera estes mesmos pontos na tela do Cerne.
+    #[test]
+    fn todas_as_paginas_aparecem() {
+        let mut w = TestWindow::new(420, 560, vitrine);
+        let mut vistas = Vec::new();
+        for i in 1..=PAGINAS.len() {
+            w.keys(&format!("Ctrl+{i}"));
+            assert!(w.texts().contains(&PAGINAS[i - 1].into()));
+            vistas.push(w.pixels());
+            assert!(vistas[..i - 1].iter().all(|v| *v != vistas[i - 1]));
+        }
+        if let Ok(arquivo) = std::env::var("VITRINE_PONTOS") {
+            let pontos: Vec<u8> = vistas[5].iter().flat_map(|p| p.to_be_bytes()[1..].to_vec()).collect();
+            std::fs::write(arquivo, pontos).unwrap();
+        }
+    }
 }

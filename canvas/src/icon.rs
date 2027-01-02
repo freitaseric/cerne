@@ -37,6 +37,12 @@ const GEAR: [Path; 2] = [
 ];
 const CAN: [Path; 2] = ["M64 82 L192 82 M108 80 L108 62 L148 62 L148 80", "M77 86 L85 194 L171 194 L179 86 M113 112 L115 166 M143 112 L141 166"];
 
+/// Those that `Canvas::icon` knows. Most are names of programs in /bin.
+pub const ICONS: [&str; 14] = [
+    "terminal", "files", "editor", "settings", "monitor", "calculator", "clock", "installer", "store", "music", "photos",
+    "network", "trash", "applications",
+];
+
 /// The tile, and what is on it
 fn icon(name: &str) -> &'static [Shape] {
     const fn tile(top: u32, bottom: u32) -> Shape {
@@ -180,9 +186,8 @@ impl Symbol {
 }
 
 impl Canvas<'_> {
-    /// The icon of a program of the system, by the name of its file in /bin,
-    /// such as "terminal"; also "applications" and "trash". Others get one that
-    /// stands for any program. `at` should be a square.
+    /// One of `ICONS`. Any other name has the one that stands for all programs.
+    /// `at` should be a square.
     pub fn icon(&mut self, at: Rect, name: &str) {
         for shape in icon(name) {
             self.shape(at, shape);
@@ -267,9 +272,6 @@ mod tests {
     use super::*;
     use std::{vec, vec::Vec};
 
-    const ICONS: [&str; 15] = ["terminal", "files", "editor", "settings", "monitor", "calculator", "clock", "installer", "store",
-        "music", "photos", "network", "trash", "applications", "something else"];
-
     fn drawn(size: i32, clip: Rect, draw: impl FnOnce(&mut Canvas)) -> Vec<u32> {
         let mut pixels = vec![0x123456; (size * size) as usize];
         draw(&mut Canvas::new(&mut pixels, size, size).clipped(clip));
@@ -294,7 +296,7 @@ mod tests {
                 assert!(size < 16 || !seen.contains(&whole), "two look the same");
                 seen.push(whole);
             };
-            ICONS.iter().for_each(|name| check(&|c| c.icon(at, name)));
+            ICONS.iter().chain(&["something else"]).for_each(|name| check(&|c| c.icon(at, name)));
             Symbol::ALL.iter().for_each(|&s| check(&|c| c.symbol(at, s, 0xFFFFFF)));
         }
     }

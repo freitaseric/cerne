@@ -59,7 +59,7 @@ pub use state::State;
 pub use saved::Saved;
 pub use theming::Theme;
 pub use easing::Easing;
-pub use canvas::{key, mix, rect, Canvas, Rect, Symbol};
+pub use canvas::{key, mix, rect, Canvas, Rect, Symbol, ICONS};
 pub use picture;
 pub use ui::Ui;
 
