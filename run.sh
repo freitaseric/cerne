@@ -30,11 +30,11 @@ limit() { # seconds, command. macOS has no `timeout`; there, do without
 }
 host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
 modules=$(for p in $PROGRAMS; do printf '%s,' "$BIN/$p"; done)
-machine() { # disk, options for QEMU
+machine() { # disk, options for QEMU. DRIVE=if=none,id=disk leaves it to a -device
     local disk=$1; shift
     ${EXEC:-} qemu-system-x86_64 -m 256M -cpu max -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 -rtc base=localtime \
-        -drive "file=$disk,format=raw,if=ide" "$@"
+        -drive "file=$disk,format=raw,${DRIVE:-if=ide}" "$@"
 }
 qemu() { # disk, kernel command line, extra options
     local disk=$1 options=$2; shift 2
@@ -78,6 +78,8 @@ test)
     fi
     echo "--- library tests, on this computer"
     ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
+    # The program of a driver does not build here, only its library.
+    ${CARGO:-cargo} test -q --lib -p usb --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         ./app.sh package tarefas
