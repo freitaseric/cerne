@@ -263,6 +263,19 @@ impl<'a> Canvas<'a> {
             core::ptr::copy_nonoverlapping(src, self.row(y, r.x, r.w).as_mut_ptr(), r.w as usize);
         }
     }
+    /// Draw a picture of `at.w * scale()` pixels per row over what is there.
+    /// Pixels are 0xAARRGGBB.
+    pub fn picture(&mut self, at: Rect, pixels: &[u32]) {
+        let r = self.physical(at.intersect(self.clip));
+        let at = self.physical(at);
+        assert!(pixels.len() >= (at.w * at.h) as usize);
+        for y in r.y..r.y + r.h {
+            let from = &pixels[((y - at.y) * at.w + r.x - at.x) as usize..];
+            for (to, &p) in self.row(y, r.x, r.w).iter_mut().zip(from) {
+                *to = if p >> 24 == 255 { p & 0xFFFFFF } else { mix(*to, p, p >> 24) };
+            }
+        }
+    }
     /// Copy a picture of `w` x `h` pixels to the top left of `at`. Where it is
     /// too small, its last column and row go on; what does not fit is left out.
     /// # Safety
