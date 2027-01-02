@@ -27,7 +27,8 @@ Atualizado pela sessão que coordena os agentes.
 | 6 | Na `main`, PR #18. Falta testar num PC de verdade |
 | 11 | Na `main`, PR #19 |
 | 13 | Na `main`, PR #20 |
-| 7, 8, 12, 14 | Em andamento |
+| 7 | Na `main`, PR #21. Falta testar num PC de verdade |
+| 8, 12, 14, 17, 19 | Em andamento |
 | Demais | Na fila |
 
 ## Como rodar os agentes
