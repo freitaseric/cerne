@@ -3,7 +3,7 @@ extern crate alloc;
 
 use crate::store::{self, App, Installation};
 use alloc::rc::Rc;
-use package::Manifest;
+use package::{ed25519::Key, fingerprint, Manifest};
 use seiva::prelude::*;
 
 #[derive(Clone)]
@@ -11,6 +11,7 @@ struct Offer {
     /// Shared, because every recomposition copies the offer
     data: Rc<Vec<u8>>,
     new: Manifest,
+    key: Key,
     license: String,
     old: Option<App>,
 }
@@ -20,6 +21,8 @@ enum Page {
     Welcome,
     /// The application is there already, in this or a newer version.
     Maintain,
+    /// It is there already, signed with another key.
+    Stranger,
     License,
     Options,
     Working,
@@ -36,15 +39,16 @@ pub fn screen(ui: &mut Ui, path: &str) {
     let offer = ui.remember(move || load(&path));
     match offer.get() {
         Ok(offer) => steps(ui, offer),
-        Err(why) => frame(ui, "This cannot be installed", |ui| ui.text(why), |ui| ui.button("Close", seiva::quit)),
+        Err((title, why)) => frame(ui, title, |ui| ui.text(why), |ui| ui.button("Close", seiva::quit)),
     }
 }
 
-fn load(path: &str) -> Result<Offer, String> {
-    let data = store::read_package(path)?;
-    let p = package::parse_unchecked(&data);
-    let (new, license) = (p.manifest, flow(p.license.trim()));
-    Ok(Offer { old: store::find(&new.id), new, license, data: Rc::new(data) })
+/// What the package offers, or a title and why it is not installed
+fn load(path: &str) -> Result<Offer, (&'static str, String)> {
+    let data = store::read_package(path).map_err(|e| ("There is no package", e))?;
+    let p = package::parse(&data).map_err(|e| ("Package refused", e))?;
+    let (new, key, license) = (p.manifest, *p.key, flow(p.license.trim()));
+    Ok(Offer { old: store::find(&new.id), new, key, license, data: Rc::new(data) })
 }
 
 /// Undo fixed line breaks, which look bad in a window of another width. A line
@@ -64,6 +68,7 @@ fn flow(text: &str) -> String {
 
 /// Title, content, and buttons at the bottom right
 fn frame(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui), buttons: impl FnOnce(&mut Ui)) {
+    ui.window_title(format!("{title} - Installer"));
     ui.column(Modifier::new().fill(), |ui| {
         ui.column(Modifier::new().fill_width().padding(20).background(theme::FIELD), |ui| ui.title(title));
         ui.divider();
@@ -78,9 +83,16 @@ fn frame(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui), buttons: impl 
 }
 
 fn steps(ui: &mut Ui, offer: Offer) {
-    let Offer { data, new, license, old } = offer;
-    let current = old.as_ref().is_some_and(|o| !new.is_newer_than(&o.manifest));
-    let page = ui.remember(|| if current { Page::Maintain } else { Page::Welcome });
+    let Offer { data, new, key, license, old } = offer;
+    let first = match &old {
+        Some(old) if old.is_from_another(&key) => Page::Stranger,
+        Some(old) if !new.is_newer_than(&old.manifest) => Page::Maintain,
+        _ => Page::Welcome,
+    };
+    let page = ui.remember(|| first);
+    // The application of another publisher was removed, to make room for this one.
+    let made_room = ui.remember(|| false);
+    let old = old.filter(|_| !made_room.get());
     let accepted = ui.remember(|| false);
     let in_menu = ui.remember(|| true);
     let open_now = ui.remember(|| true);
@@ -103,11 +115,16 @@ fn steps(ui: &mut Ui, offer: Offer) {
             ui,
             &format!("Install {name}"),
             |ui| {
-                facts(ui, &new);
+                facts(ui, &new, &key);
+                ui.text(match &old {
+                    None => "Anyone can write any publisher into a package. Only the key cannot be imitated: compare it with the one that the publisher shows you.",
+                    Some(App { key: Some(_), .. }) => "The key is that of the installed version, so this is from the same publisher.",
+                    Some(_) => "The installed version is not signed, so Cerne cannot tell whether this is from the same publisher. Of later updates, it can.",
+                });
                 if let Some(old) = &old {
                     ui.text(format!("This replaces version {}. Your data stays.", old.manifest.version));
                 }
-                let warning = "Cerne has no permissions yet: an application can read and change all files, and nothing proves who made this package. Install only what you trust.";
+                let warning = "Cerne has no permissions yet: an application can read and change all files. Install only what you trust.";
                 ui.text_with(Modifier::new().color(theme::DANGER), warning);
             },
             |ui| {
@@ -115,14 +132,47 @@ fn steps(ui: &mut Ui, offer: Offer) {
                 ui.button("Next", move || page.set(after_welcome.clone()));
             },
         ),
+        Page::Stranger => {
+            let old = old.expect("only for installed applications");
+            frame(
+                ui,
+                "Another publisher",
+                |ui| {
+                    ui.text(format!("{name} is installed already, and this package is signed with another key. It can be a fake, so it does not replace the installed version."));
+                    for (what, m, key) in [("Installed", &old.manifest, old.key.as_ref()), ("This package", &new, Some(&key))] {
+                        ui.column(Modifier::new(), |ui| {
+                            ui.text(format!("{what}: version {}", m.version));
+                            publisher(ui, m, key);
+                        });
+                    }
+                    let way = "If you trust this package, remove the installed version first. Its data is kept, and the new one can read it.";
+                    ui.text_with(Modifier::new().color(theme::DANGER), way);
+                },
+                |ui| {
+                    ui.outlined_button("Cancel", seiva::quit);
+                    let id = new.id.clone();
+                    ui.outlined_button("Remove installed version", move || match store::remove(&id) {
+                        Ok(()) => {
+                            made_room.set(true);
+                            page.set(Page::Welcome);
+                        }
+                        Err(e) => page.set(Page::Problem("Not removed", e)),
+                    });
+                },
+            )
+        }
         Page::Maintain => {
+            let signed = old.as_ref().is_some_and(|o| o.key.is_some());
             let old = old.expect("only for installed applications").manifest;
             let same = old.version == new.version;
             frame(
                 ui,
                 &format!("{name} is installed"),
                 |ui| {
-                    facts(ui, &new);
+                    facts(ui, &new, &key);
+                    if !signed {
+                        ui.text("The installed version is not signed, so Cerne cannot tell whether this package is from the same publisher.");
+                    }
                     ui.text(if same {
                         "This version is installed already. You can install it again, to repair it, or remove it.".to_string()
                     } else {
@@ -229,6 +279,7 @@ fn steps(ui: &mut Ui, offer: Offer) {
                 ui.text(why);
                 ui.text(match &old {
                     Some(old) => format!("Version {} is still there and works as before.", old.manifest.version),
+                    None if made_room.get() => "The version from the other publisher was removed before. Its data is kept.".to_string(),
                     None => "Nothing was changed.".to_string(),
                 });
             },
@@ -237,11 +288,17 @@ fn steps(ui: &mut Ui, offer: Offer) {
     }
 }
 
-fn facts(ui: &mut Ui, m: &Manifest) {
-    ui.text(format!("Version {}", m.version));
-    if !m.publisher.is_empty() {
-        ui.text(format!("Publisher: {} (not verified)", m.publisher));
-    }
+/// Who made it, as they say, and the key that proves that it was always the same
+fn publisher(ui: &mut Ui, m: &Manifest, key: Option<&Key>) {
+    let claim = if m.publisher.is_empty() { "none given" } else { &*m.publisher };
+    ui.text(format!("Publisher: {claim}"));
+    ui.text(format!("Key: {}", key.map_or("none".to_string(), fingerprint)));
+}
+fn facts(ui: &mut Ui, m: &Manifest, key: &Key) {
+    ui.column(Modifier::new(), |ui| {
+        ui.text(format!("Version {}", m.version));
+        publisher(ui, m, Some(key));
+    });
     if !m.summary.is_empty() {
         ui.text(&*m.summary);
     }

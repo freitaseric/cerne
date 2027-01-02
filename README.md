@@ -70,8 +70,22 @@ to `/disk`, where it can be opened later.
 
 Programs go to `/disk/apps`, their data to `/disk/data`. An update is written next
 to the old version, which stays in use until the new one is complete, even if the
-power fails. Packages have a checksum against damage but no signature: nothing
-proves who made them.
+power fails.
+
+**Signatures.** Every package is signed with the key of its publisher (Ed25519,
+written here; the format is in `package/src/lib.rs`). `./app.sh package` makes your
+key on first use, in `~/.config/cerne/publisher.key` or the file `CERNE_KEY`
+names. Keep it secret, and keep a copy: without it you cannot update what you have
+published.
+
+The installer refuses packages that are not signed or were changed afterwards.
+Before installing, it shows the publisher's name and the beginning of the key. Anyone
+can write any name into a package, so the key is what counts: the installer
+remembers it, and refuses an update signed with another one, unless you remove the
+installed version first. No key is trusted from the start, not even for the
+examples in `apps/`. The key of an application installed by an older version of
+Cerne, without a signature, is that of its next update. Installed programs are not
+checked again when they start.
 
 Applications are written with **Seiva** (`seiva/`), a declarative library in the
 style of Jetpack Compose: a function describes the window for the current state,
