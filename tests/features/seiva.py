@@ -1,7 +1,7 @@
 """Editing in a program made with Seiva, apps/vitrine: types, selects, copies,
 pastes and undoes. What it copies is pasted into another program, whose title
 then tells what it was."""
-import os, sys, time
+import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from qemu import Machine
 from packing import package
@@ -48,9 +48,6 @@ def copied(text):
 
 def cursor(after):
     """Where the cursor stands in the first line, `after` so many letters"""
-    m.key("home")
-    for _ in range(after):
-        m.key("right")
     line = w.y + 138  # it is 16 high there
 
     def found():
@@ -60,11 +57,13 @@ def cursor(after):
             if all(pixels[((line + y) * width + x) * 3:][:3].hex() == "6750a4" for y in range(16)):
                 return x - w.x + 1
 
-    def settled():  # all keys have arrived
-        x = found()
-        time.sleep(0.3)
-        return x if x == found() else None
-    return m.until(settled, "a cursor")
+    # One key at a time: on a busy computer, some would arrive only later.
+    m.key("home")
+    x = m.until(lambda: found() == 24 and 24, "the cursor is at the start")
+    for _ in range(after):
+        m.key("right")
+        x = m.until(lambda: (now := found()) != x and now, "the cursor moves on")
+    return x
 
 
 m = Machine(DISK, "", "-initrd", modules)
@@ -104,7 +103,7 @@ try:
     print("ok  undoing and doing again")
 
     start, second, inside = cursor(0), cursor(3), cursor(4)
-    assert start == 24 and start < second < inside, (start, second, inside)
+    assert start < second < inside, (start, second, inside)
     m.double_click(*w.at(inside, 150))
     m.key("ctrl", "x")
     copied("um  cãocão")
