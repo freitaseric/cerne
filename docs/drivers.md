@@ -93,7 +93,10 @@ fn main(args: &str) -> i64 {
    must have the same one in every instance, or data ends up on the wrong disk.
    So do not move the others up when one cannot be used. After 5 failures in a
    row without an answered request, the kernel gives up.
-7. Print only if something is wrong. The driver starts beside the first programs,
+7. When the computer is turned off or restarted, a `Block` driver gets one last
+   request, `block::STOP`: flush every disk and stop the controller. Whoever does
+   not know it may answer with an error, like the example above.
+8. Print only if something is wrong. The driver starts beside the first programs,
    and its text would end up in the middle of theirs.
 
 ## 4. Functions in `user::driver`
