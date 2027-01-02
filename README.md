@@ -200,8 +200,10 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA), network or sound.
+- 4 GiB of RAM at most. No ACPI, USB, NVMe, AHCI (SATA) or sound.
   Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
+- No TCP/IP yet. Programs can send and receive raw frames through Intel's wired
+  network cards (`system/ethernet/`, `abi::net`); only tested in QEMU.
 - No graphics acceleration. The resolution is fixed at boot. There is no undo
   or text selection. Programs can use a clipboard (`Window::copy` and `paste`),
   but none of those included does so yet. The font covers Western European

@@ -90,6 +90,8 @@ fn main(args: &str) -> i64 {
    repeated; in test mode 1.5. Its units are 0 to 3 (`block::UNITS`): give them to
    the disks that exist, without gaps. After 5 failures in a row without an
    answered request, the kernel gives up.
+7. Print only if something is wrong. The driver starts beside the first programs,
+   and its text would end up in the middle of theirs.
 
 ## 4. Functions in `user::driver`
 
@@ -118,7 +120,8 @@ To wait for other descriptors as well, call `wait_interrupt(DRIVER_FD, 0)` and
 When the driver restarts, calls fail with `PeerGone`; connect again, which fails
 with `NotFound` for a moment. The name then leads to the new instance.
 
-`abi::net` describes the messages of network cards.
+`abi::net` describes the messages of network cards. `system/ethernet/` is such a
+driver, and its `src/test.rs` a client.
 
 ## 6. Tests
 

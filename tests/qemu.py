@@ -60,7 +60,7 @@ class Machine:
         line, self.answer = self.answer.split(b"\n", 1)
         return line
 
-    def command(self, name, **arguments):
+    def command(self, name, /, **arguments):
         os.write(self.qmp, json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
         while True:
             answer = json.loads(self._line())
