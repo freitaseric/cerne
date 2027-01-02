@@ -246,8 +246,11 @@ impl Desktop {
         self.redraw(from);
     }
     fn open_bar_menu(&mut self, i: usize) {
-        let items = self.bar_menus().swap_remove(i).1;
-        self.open_menu(Some(i), self.titles[i].0, items);
+        // The window may have gone since the bar was drawn.
+        let items = self.bar_menus().into_iter().nth(i).map(|m| m.1);
+        if let (Some(items), Some((from, _))) = (items, self.titles.get(i)) {
+            self.open_menu(Some(i), *from, items);
+        }
     }
     /// True if one was open.
     pub fn close_menu(&mut self) -> bool {

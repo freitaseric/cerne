@@ -101,6 +101,19 @@ try:
     copied("um dois cãocão")
     print("ok  a context menu")
 
+    for page, title in (("Lista", "Vitrine"), ("Texto", CHANGED)):
+        m.press("menu Exibir")
+        m.press(page)
+        m.top(title)
+    for item in ("Selecionar tudo", "Recortar"):
+        m.press("menu Editar")
+        m.press(item)
+    m.press("menu Editar")
+    m.until(lambda: "Recortar" in m.names("disabled"), "nothing is left to cut")
+    m.press("Desfazer")
+    copied("um dois cãocão")
+    print("ok  its menus in the bar")
+
     m.key("ctrl", "s")
     m.top(SAVED)
     m.key("alt", "f4")

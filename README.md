@@ -121,16 +121,16 @@ menu, and `ui.shortcut("F5", reload)` a key without one. For items such as Copy,
 `seiva::edit(Edit::Copy)` acts on the text that has the keyboard.
 `Modifier::context_menu` opens a menu with the right mouse button. What has the
 keyboard gets keys first, and while a dialog is open nothing else does. The
-desktop shows no menu bar yet, nor does the window on a PC; the keys work anyway.
+window on a PC shows no menus; the keys work anyway.
 
 **Lists.** `ui.list` composes only the rows in view, so any number will do. The
 application keeps which one is selected; `on_double_click`, `on_key` and
 `context_menu` of its modifier are for opening it.
 
-**Windows.** With `min_size: (w, h)` in `app!` the user can change the size. The
-desktop does not offer that yet. `ui.window_title` changes the title,
-`ui.on_close` is asked instead of closing (end with `seiva::quit()`), and
-`ui.on_settings_changed` tells of new system settings.
+**Windows.** With `min_size: (w, h)` in `app!` the user can change the size.
+`ui.window_title` changes the title, `ui.on_close` is asked instead of closing
+(end with `seiva::quit()`), and `ui.on_settings_changed` tells of new system
+settings.
 
 **Looks.** `ui.set_theme` takes `Theme::LIGHT` or `Theme::DARK` (Material
 Design 3), `Theme::CERNE` (the default, like the desktop) or one of your own.
