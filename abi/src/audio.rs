@@ -8,6 +8,7 @@
 //!
 //! The driver puts a byte into the pipe when there is room again after a `WRITE`
 //! that was not taken whole, and when it has used up everything that was written.
+//! Bytes without news are possible.
 //!
 //! A stream that runs dry is silent and goes on with the next `WRITE`. If the
 //! driver restarts, calls fail with `PeerGone`. Connect again, which fails with
