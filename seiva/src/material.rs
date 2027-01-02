@@ -3,7 +3,7 @@
 use crate::layout::{Field, Kind};
 use crate::{easing, mix, rect, Align, Arrange, Document, Modifier, Ui};
 use alloc::{rc::Rc, string::String, vec::Vec};
-use canvas::{key, text_width, CH};
+use canvas::{key, text_width, CAPTION, CH, HEADING, TITLE};
 use core::panic::Location;
 
 impl Ui<'_> {
@@ -27,7 +27,7 @@ impl Ui<'_> {
     pub fn fab(&mut self, icon: impl Into<String>, on_click: impl Fn() + 'static) {
         let t = self.theme;
         let key = self.place(Location::caller());
-        let children = self.inside(key, |ui| ui.text_with(Modifier::new().scale(2).color(t.on_primary), icon));
+        let children = self.inside(key, |ui| ui.text_with(Modifier::new().style(TITLE).color(t.on_primary), icon));
         let m = Modifier::new().size(56, 56).background(t.primary).radius(t.radius).elevation(4);
         self.add(key, m.align(Align::Center).arrange(Arrange::Center).on_click(on_click), Kind::Stack, children);
     }
@@ -174,7 +174,7 @@ impl Ui<'_> {
     pub fn top_bar(&mut self, title: impl Into<String>, actions: impl FnOnce(&mut Ui)) {
         let m = Modifier::new().fill_width().padding_xy(16, 12).gap(8).align(Align::Center);
         self.row(m.background(self.theme.surface_container), |ui| {
-            ui.text_with(Modifier::new().scale(2).weight(1), title);
+            ui.text_with(Modifier::new().style(TITLE).one_line().weight(1), title);
             actions(ui);
         });
     }
@@ -189,7 +189,7 @@ impl Ui<'_> {
                 let m = Modifier::new().weight(1).gap(6).align(Align::Center).on_click(move || on_select(i));
                 ui.column(m, |ui| {
                     let ink = if chosen { t.primary } else { t.on_surface_variant };
-                    ui.text_with(Modifier::new().color(ink), *name);
+                    ui.text_with(Modifier::new().color(ink).one_line(), *name);
                     let line = if chosen { t.primary } else { t.outline_variant };
                     ui.stack(Modifier::new().fill_width().height(3).background(line), |_| {});
                 });
@@ -212,7 +212,7 @@ impl Ui<'_> {
                         pill = pill.background(t.secondary_container);
                     }
                     ui.stack(pill.arrange(Arrange::Center), |ui| ui.text(*icon));
-                    ui.text(*name);
+                    ui.text_with(Modifier::new().style(CAPTION).one_line(), *name);
                 });
             }
         });
@@ -220,12 +220,11 @@ impl Ui<'_> {
     /// A line of a list: a title, a smaller second line, and something at the end
     #[track_caller]
     pub fn list_item(&mut self, title: impl Into<String>, detail: &str, end: impl FnOnce(&mut Ui)) {
-        let t = self.theme;
         self.row(Modifier::new().fill_width().padding_xy(16, 8).gap(12).align(Align::Center), |ui| {
             ui.column(Modifier::new().weight(1), |ui| {
                 ui.text(title);
                 if !detail.is_empty() {
-                    ui.text_with(Modifier::new().color(t.on_surface_variant), detail);
+                    ui.caption(detail);
                 }
             });
             end(ui);
@@ -251,7 +250,7 @@ impl Ui<'_> {
             // Clicks on the dialog itself must not reach what dismisses it.
             let m = m.background(t.surface_container).radius(t.radius).on_pointer(|_, _, _, _| {});
             ui.column(m, |ui| {
-                ui.text_with(Modifier::new().scale(2), title);
+                ui.text_with(Modifier::new().style(HEADING), title);
                 content(ui);
             });
         });

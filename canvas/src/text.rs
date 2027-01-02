@@ -30,6 +30,11 @@ pub const MONO: Style = Style { face: Face::Mono, size: 13, line: 16 };
 const TAB: i64 = 32 * 64;
 const ELLIPSIS: &str = "…";
 
+impl Default for Style {
+    fn default() -> Self {
+        BODY
+    }
+}
 impl Style {
     /// Each character with its place in the text, its glyph, where it begins,
     /// and where it ends
@@ -62,21 +67,17 @@ impl Style {
         let x = x as i64 * 64;
         self.letters(text).find(|l| x < (l.3 + l.4) / 2).map_or(text.len(), |l| l.0)
     }
+    /// How many bytes of the beginning fit into `width`
+    pub fn fitting(&self, text: &str, width: i32) -> usize {
+        self.letters(text).find(|l| l.4 > width as i64 * 64).map_or(text.len(), |l| l.0)
+    }
     /// As much of the beginning as fits into `width`, and whether that is less
     /// than everything. Then there is room left for "…".
     pub fn fit<'a>(&self, text: &'a str, width: i32) -> (&'a str, bool) {
-        let all = width as i64 * 64;
-        let less = all - (self.width(ELLIPSIS) as i64) * 64;
-        let mut end = 0;
-        for (i, c, _, _, right) in self.letters(text) {
-            if right > all {
-                return (text[..end].trim_end(), true);
-            }
-            if right <= less {
-                end = i + c.len_utf8();
-            }
+        if self.fitting(text, width) == text.len() {
+            return (text, false);
         }
-        (text, false)
+        (text[..self.fitting(text, width - self.width(ELLIPSIS))].trim_end(), true)
     }
     /// From the top of a line to the base line, in pixels, which are `scale` to
     /// a unit: capital letters are in the middle.

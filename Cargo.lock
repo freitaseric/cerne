@@ -421,6 +421,7 @@ dependencies = [
  "abi",
  "canvas",
  "minifb",
+ "picture",
  "user",
 ]
 

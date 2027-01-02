@@ -94,7 +94,7 @@ fn dense_screens_use_the_same_coordinates() {
     let mut c = Canvas::scaled(&mut pixels, 20, 20, 2);
     c.fill(rect(1, 1, 2, 2), 0xFFFFFF);
     c.round(rect(10, 10, 10, 10), 5, 0xFFFFFF, 255, None);
-    c.smooth_text(12, 0, "Wg", 0xFFFFFF, 1); // cut off at the edges, not a panic
+    c.text(12, 0, "Wg", 0xFFFFFF); // cut off at the edges, not a panic
     assert_eq!((pixels[2 * 40 + 2], pixels[5 * 40 + 5], pixels[6 * 40 + 6]), (0xFFFFFF, 0xFFFFFF, 0));
     assert_eq!(pixels[30 * 40 + 30], 0xFFFFFF);
 }
