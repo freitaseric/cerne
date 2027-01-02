@@ -62,6 +62,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "edu"
+version = "0.1.0"
+dependencies = [
+ "user",
+]
+
+[[package]]
 name = "esp"
 version = "0.1.0"
 

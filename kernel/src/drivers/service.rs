@@ -1,14 +1,15 @@
 //! Drivers that run as ordinary processes.
 //!
-//! The kernel decides what the process may touch (I/O ports, interrupt lines),
-//! starts it, and restarts it when it dies. Requests travel as messages. A
-//! request whose driver crashed, hung or answered nonsense is repeated with the
-//! next instance, so operations must be safe to repeat; block reads, writes and
-//! flushes are.
-use super::{BlockDevice, SECTOR};
+//! The kernel decides what the process may touch (I/O ports, interrupts, a PCI
+//! device), starts it, and restarts it when it dies. Requests travel as
+//! messages. A request whose driver crashed, hung or answered nonsense is
+//! repeated with the next instance, so operations must be safe to repeat; block
+//! reads, writes and flushes are.
+use super::{pci, BlockDevice, SECTOR};
+use crate::arch::interrupts;
 use crate::file::{Handle, OpenFile};
 use crate::ipc::{self, Endpoint, Msg};
-use crate::sync::{SpinLock, WaitQueue};
+use crate::sync::{IrqGuard, SpinLock, WaitQueue};
 use crate::{log, process, sched};
 use abi::{block, Errno, FOREVER, MAX_MESSAGE, O_WRITE};
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
@@ -30,16 +31,25 @@ struct Link {
     stopped: bool,
 }
 
+/// What a driver process gets, every instance the same.
+#[derive(Default)]
+pub struct Grants {
+    pub args: String,
+    pub ports: Vec<Range<u16>>,
+    pub irqs: Vec<u8>,
+    /// Descriptors after DRIVER_FD
+    pub handles: Vec<Handle>,
+    pub device: Option<Arc<pci::Function>>,
+    /// The name under which programs reach it, if they may
+    pub public: Option<String>,
+}
+
 pub struct Service {
     name: &'static str,
     /// Kept in memory: a disk driver could not be reloaded from its own disk,
     /// and nobody can swap the file for something else later.
     image: Vec<u8>,
-    args: String,
-    ports: Vec<Range<u16>>,
-    irqs: Vec<u8>,
-    /// Given to every instance, after DRIVER_FD
-    handles: Vec<Handle>,
+    grants: Grants,
     timeout_ms: u64,
     link: SpinLock<Link>,
     changed: WaitQueue,
@@ -50,27 +60,25 @@ pub struct Service {
 static SERVICES: SpinLock<Vec<Arc<Service>>> = SpinLock::new(Vec::new());
 
 impl Service {
-    pub fn start(
-        name: &'static str, program: &str, args: String, ports: Vec<Range<u16>>, irqs: Vec<u8>,
-        handles: Vec<Handle>, timeout_ms: u64,
-    ) -> Result<Arc<Self>, Errno> {
+    /// `timeout_ms` is for each request by the kernel.
+    pub fn start(name: &'static str, program: &str, grants: Grants, timeout_ms: u64) -> Result<Arc<Self>, Errno> {
         let service = Arc::new(Self {
             name,
             image: process::read_image(program)?,
-            args,
-            ports,
-            irqs,
-            handles,
+            grants,
             timeout_ms,
             link: SpinLock::new(Link { instance: None, starts: 0, stopped: false }),
             changed: WaitQueue::new(),
             answered: AtomicU64::new(0),
             interrupts: AtomicU64::new(0),
         });
-        let arg = Box::into_raw(Box::new(service.clone()));
-        sched::spawn(&format!("{name}-supervisor"), supervise, arg as u64, None, vec![], vec![])
-            .inspect_err(|_| drop(unsafe { Box::from_raw(arg) }))?;
+        // Before it starts, so that no interrupt is missed
         SERVICES.lock().push(service.clone());
+        let arg = Box::into_raw(Box::new(service.clone()));
+        sched::spawn(&format!("{name}-supervisor"), supervise, arg as u64, None, vec![], vec![]).inspect_err(|_| {
+            drop(unsafe { Box::from_raw(arg) });
+            service.stop();
+        })?;
         Ok(service)
     }
 
@@ -90,15 +98,22 @@ impl Service {
     }
 
     fn start_instance(&self) -> Result<sched::Pid, Errno> {
-        let server = ipc::endpoint(self.irqs.clone());
+        let grants = &self.grants;
+        let server = ipc::endpoint(grants.public.clone(), grants.irqs.clone(), grants.device.clone())?;
         let endpoint = server.0.clone();
         let console = || {
             let file = OpenFile::open("/dev/console", O_WRITE).or_else(|_| OpenFile::open("/dev/null", O_WRITE));
             file.ok().map(Handle::File)
         };
         let mut files = vec![None, console(), console(), Some(Handle::Server(Arc::new(server)))];
-        files.extend(self.handles.iter().cloned().map(Some));
-        let pid = process::spawn_image(self.name, &self.image, self.args.as_bytes(), files, self.ports.clone())?;
+        files.extend(grants.handles.iter().cloned().map(Some));
+        if let Some(device) = &grants.device {
+            device.listen();
+        }
+        // It must not run before `link` knows it: a message from its device would
+        // be lost, and is not repeated.
+        let irq = IrqGuard::new();
+        let pid = process::spawn_image(self.name, &self.image, grants.args.as_bytes(), files, grants.ports.clone())?;
         let stopped = {
             let mut link = self.link.lock();
             if !link.stopped {
@@ -107,6 +122,7 @@ impl Service {
             link.starts += 1;
             link.stopped
         };
+        drop(irq);
         if stopped {
             let _ = sched::kill(pid);
         }
@@ -154,14 +170,30 @@ impl Service {
         }
         Err(Errno::Io)
     }
+}
 
-    /// Forward a hardware interrupt to the driver.
-    pub fn interrupt(&self, irq: u8) {
-        self.interrupts.fetch_add(1, Relaxed);
-        if let Some((endpoint, _)) = &self.link.lock().instance {
-            endpoint.interrupt(irq);
+/// Forward a hardware interrupt to the drivers that wait for it.
+pub fn interrupt(irq: u8) {
+    for s in SERVICES.lock().iter().filter(|s| s.grants.irqs.contains(&irq)) {
+        s.interrupts.fetch_add(1, Relaxed);
+        match &s.link.lock().instance {
+            Some((endpoint, _)) => endpoint.interrupt(irq),
+            None => interrupts::mask(irq), // until the next instance waits for it
         }
     }
+}
+/// An interrupt by message that no driver uses. Taken once a service has it.
+pub fn free_message() -> Result<u8, Errno> {
+    let services = SERVICES.lock();
+    let taken = |irq: &u8| services.iter().any(|s| s.grants.irqs.contains(irq));
+    let mut all = interrupts::MESSAGES;
+    all.find(|irq| !taken(irq)).ok_or(Errno::Busy)
+}
+/// "dev:<prefix><n>", with the first number that no driver uses
+pub fn free_name(prefix: &str) -> String {
+    let services = SERVICES.lock();
+    let taken = |name: &String| services.iter().any(|s| s.grants.public.as_ref() == Some(name));
+    (0..).map(|n| format!("{}{prefix}{n}", abi::driver::PREFIX)).find(|name| !taken(name)).unwrap()
 }
 
 /// One kernel thread per service.
@@ -172,15 +204,23 @@ extern "C" fn supervise(arg: u64) -> ! {
         while !service.stopped() {
             let before = service.answered.load(Relaxed);
             let started = sched::uptime_ms();
+            let mut served = false;
             match service.start_instance() {
                 Ok(pid) => {
                     let code = sched::wait(Some(pid)).map_or(0, |r| r.1);
+                    // However it ended, here the process is gone, and with it
+                    // all access to the device. What the device may still
+                    // write to is freed only now.
+                    if let Some(device) = &service.grants.device {
+                        device.quiet();
+                    }
                     let old = {
                         let mut link = service.link.lock();
                         let same = link.instance.as_ref().is_some_and(|i| i.1 == pid);
                         if same { link.instance.take() } else { None }
                     };
-                    drop(old);
+                    // Programs are not as strict as `request`: any answer counts.
+                    served = service.grants.public.is_some() && old.is_some_and(|i| i.0.has_answered());
                     if service.stopped() {
                         break;
                     }
@@ -188,7 +228,7 @@ extern "C" fn supervise(arg: u64) -> ! {
                 }
                 Err(e) => log!("driver {} cannot start: {e:?}", service.name),
             }
-            if service.answered.load(Relaxed) != before || sched::uptime_ms() - started > USEFUL_MS {
+            if served || service.answered.load(Relaxed) != before || sched::uptime_ms() - started > USEFUL_MS {
                 useless = 0;
             } else {
                 useless += 1;
@@ -292,7 +332,7 @@ impl BlockDevice for RemoteDisk {
 
 /// A driver that never works must not be restarted forever.
 pub fn self_test() {
-    let s = Service::start("hopeless-test", "/bin/selftest", "exit 3".into(), vec![], vec![], vec![], 1000).expect("starting");
+    let s = Service::start("hopeless-test", "/bin/selftest", Grants { args: "exit 3".into(), ..Grants::default() }, 1000).expect("starting");
     assert!(disks(&s).is_err(), "a useless driver was believed");
     s.changed.wait_limited(FOREVER, false, || s.stopped().then_some(())).unwrap();
     s.stop();

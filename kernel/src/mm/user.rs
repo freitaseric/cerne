@@ -104,10 +104,10 @@ impl UserMemory {
     }
 
     /// Make all of a shared memory object visible. Counts toward the page quota,
-    /// except for the screen, which is not RAM.
+    /// except for the screen and devices, which are not RAM.
     pub fn map_shared(&mut self, memory: Arc<SharedMemory>) -> Result<u64, Errno> {
         let n = memory.pages();
-        let counted = if memory.is_display() { 0 } else { n };
+        let counted = if memory.is_ram() { n } else { 0 };
         if self.pages + counted > self.max_pages || self.regions.len() >= MAX_REGIONS {
             return Err(Errno::Quota);
         }
@@ -126,10 +126,7 @@ impl UserMemory {
         if end >= SHARED_MAX {
             return Err(Errno::NoMemory);
         }
-        let mut flags = paging::USER | paging::WRITE | paging::NO_EXEC | paging::SHARED;
-        if memory.is_display() {
-            flags |= paging::WRITE_COMBINING;
-        }
+        let flags = paging::USER | paging::WRITE | paging::NO_EXEC | paging::SHARED | memory.page_flags();
         self.pages += counted;
         self.regions.push(Region { start, end, write: true, exec: false, shared: Some(memory.clone()) });
         for i in 0..n {
@@ -145,7 +142,7 @@ impl UserMemory {
         let i = self.regions.iter().position(|r| r.start == start && r.shared.is_some()).ok_or(Errno::Invalid)?;
         let r = self.regions.swap_remove(i);
         (r.start..r.end).step_by(PAGE as usize).for_each(|va| paging::unmap(self.root, va));
-        if r.shared.is_some_and(|m| !m.is_display()) {
+        if r.shared.is_some_and(|m| m.is_ram()) {
             self.pages -= ((r.end - r.start) / PAGE) as usize;
         }
         Ok(())
@@ -161,6 +158,9 @@ impl UserMemory {
         while done < len {
             let at = va + done as u64;
             let phys = match paging::lookup(self.root, page_down(at)) {
+                // Device registers are no place for the kernel to copy from or
+                // to, and may lie outside the direct map.
+                Some((_, flags)) if flags & paging::UNCACHED != 0 => return Err(Errno::Fault),
                 Some((_, flags)) if write == Some(true) && flags & paging::WRITE == 0 => return Err(Errno::Fault),
                 Some((phys, _)) => phys,
                 None => self.fault_in(at, write == Some(true))?,
