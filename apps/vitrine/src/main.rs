@@ -2,15 +2,61 @@
 #![cfg_attr(target_os = "none", no_std, no_main)]
 use seiva::prelude::*;
 
-seiva::app! { id: "vitrine", title: "Vitrine", size: (420, 560), content: vitrine }
+seiva::app! { id: "vitrine", title: "Vitrine", size: (420, 560), min_size: (380, 320), content: vitrine }
+
+const PAGINAS: [&str; 5] = ["Controles", "Texto", "Lista", "Imagens", "Animação"];
+const ARQUIVO: &str = "notas.txt";
+const EXEMPLO: &str = "Selecione com o mouse, ou com Shift e as setas.\n\
+    Dois cliques selecionam uma palavra.\n\n\
+    \tCtrl+C copia, Ctrl+V cola, Ctrl+Z desfaz.\n\
+    O botão direito abre um menu.\n";
+
+#[derive(Clone, Copy)]
+enum Pergunta {
+    Apagar,
+    Renomear,
+    Salvar,
+}
 
 fn vitrine(ui: &mut Ui) {
     // `saved` continua depois de um hot reload.
     let escuro = ui.saved("escuro", || false);
     let pagina = ui.saved("pagina", || 0usize);
-    let dialogo = ui.saved("dialogo", || false);
-    let aviso = ui.saved("aviso", || false);
+    let nome = ui.saved("nome", String::new);
+    let texto = ui.saved("texto", || Document::new(storage::load(ARQUIVO).unwrap_or_else(|| EXEMPLO.into())));
+    let item = ui.saved("item", || None::<usize>);
+    let salvo = ui.remember(|| texto.with(|t| t.version()));
+    let pergunta = ui.remember(|| None::<Pergunta>);
+    let aviso = ui.remember(|| None::<String>);
     ui.set_theme(if escuro.get() { Theme::DARK } else { Theme::LIGHT });
+
+    let mudou = texto.with(|t| t.version()) != salvo.get();
+    let salvar = move || match texto.with(|t| storage::save(ARQUIVO, t.text())) {
+        Ok(()) => {
+            salvo.set(texto.with(|t| t.version()));
+            aviso.set(Some("Salvo!".into()));
+        }
+        Err(e) => aviso.set(Some(format!("Não foi possível salvar: {e}"))),
+    };
+    ui.window_title(match (pagina.get(), item.get()) {
+        (1, _) => format!("{}{ARQUIVO} - Vitrine", if mudou { "* " } else { "" }),
+        (2, Some(i)) => format!("Item {} - Vitrine", i + 1),
+        _ => "Vitrine".into(),
+    });
+    ui.on_close(move || if mudou { pergunta.set(Some(Pergunta::Salvar)) } else { seiva::quit() });
+    ui.menu("Arquivo", |m| {
+        m.item("Salvar", "Ctrl+S", salvar);
+        m.separator();
+        m.item("Sair", "Ctrl+Q", move || if mudou { pergunta.set(Some(Pergunta::Salvar)) } else { seiva::quit() });
+    });
+    ui.menu("Editar", |m| editar(m, texto));
+    ui.menu("Exibir", |m| {
+        for (i, nome) in PAGINAS.into_iter().enumerate() {
+            m.item(nome, &format!("Ctrl+{}", i + 1), move || pagina.set(i));
+        }
+        m.separator();
+        m.item("Tema escuro", "Ctrl+D", move || escuro.update(|e| *e = !*e));
+    });
 
     ui.stack(Modifier::new().fill(), |ui| {
         ui.column(Modifier::new().fill(), |ui| {
@@ -18,45 +64,159 @@ fn vitrine(ui: &mut Ui) {
                 ui.text("Escuro");
                 ui.switch(escuro.get(), move |v| escuro.set(v));
             });
-            ui.tabs(&["Controles", "Animação"], pagina.get().min(1), move |p| pagina.set(p));
-            ui.scroll_column(Modifier::new().fill_width().weight(1).padding(16).gap(14), |ui| {
-                if pagina.get() == 0 {
-                    controles(ui, move || dialogo.set(true), move || aviso.set(true));
-                } else {
-                    animacao(ui);
+            // Com espaço, as páginas vão para o lado.
+            let larga = ui.window_size().0 >= 640;
+            if !larga {
+                ui.tabs(&PAGINAS, pagina.get().min(4), move |p| pagina.set(p));
+            }
+            ui.row(Modifier::new().fill_width().weight(1), |ui| {
+                if larga {
+                    let lado = Modifier::new().width(150).fill_height().background(ui.theme().surface_container);
+                    let escolher = move |p: Option<usize>| p.into_iter().for_each(|p| pagina.set(p));
+                    ui.list(lado, PAGINAS.len(), 36, Some(pagina.get()), escolher, |ui, i| ui.text(PAGINAS[i]));
+                }
+                let m = Modifier::new().weight(1).fill_height();
+                match pagina.get() {
+                    1 => ui.column(m.padding(16).gap(10), |ui| bloco(ui, texto)),
+                    2 => lista(ui, m, item, aviso),
+                    3 => ui.scroll_column(m.padding(16).gap(14), imagens),
+                    4 => ui.scroll_column(m.padding(16).gap(14), animacao),
+                    _ => ui.scroll_column(m.padding(16).gap(14), |ui| controles(ui, nome, pergunta, aviso)),
                 }
             });
         });
-        if pagina.get() != 0 {
+        if pagina.get() == 4 {
             let canto = Modifier::new().fill().padding(16).align(Align::End).arrange(Arrange::End);
             ui.column(canto, |ui| ui.fab("+", || {}));
         }
-        if aviso.get() {
-            ui.every(2500, move || aviso.set(false));
-            ui.snackbar("Guardado!");
+        if let Some(a) = aviso.get() {
+            ui.every(2500, move || aviso.set(None));
+            ui.snackbar(a);
         }
-        if dialogo.get() {
-            ui.dialog("Apagar tudo?", move || dialogo.set(false), |ui| {
-                ui.text("Não há como desfazer.");
-                ui.row(Modifier::new().fill_width().gap(8).arrange(Arrange::End), |ui| {
-                    ui.text_button("Cancelar", move || dialogo.set(false));
-                    ui.button("Apagar", move || dialogo.set(false));
+        match pergunta.get() {
+            Some(Pergunta::Apagar) => ui.ask("Apagar tudo?", "Não há como desfazer.", &["Cancelar", "Apagar"], move |r| {
+                pergunta.set(None);
+                if r == Some(1) {
+                    nome.set(String::new());
+                }
+            }),
+            Some(Pergunta::Renomear) => ui.prompt("Novo nome", &nome.get(), ["Cancelar", "Renomear"], move |r| {
+                pergunta.set(None);
+                r.into_iter().for_each(|n| nome.set(n));
+            }),
+            Some(Pergunta::Salvar) => {
+                let respostas = ["Cancelar", "Não salvar", "Salvar"];
+                ui.ask("Salvar o texto?", "Ele mudou desde a última vez.", &respostas, move |r| {
+                    pergunta.set(None);
+                    if r == Some(2) {
+                        salvar();
+                    }
+                    if r.is_some_and(|r| r > 0) {
+                        seiva::quit();
+                    }
                 });
-            });
+            }
+            None => {}
         }
     });
 }
 
-fn controles(ui: &mut Ui, perguntar: impl Fn() + 'static, guardar: impl Fn() + 'static) {
-    let nome = ui.saved("nome", String::new);
+/// O mesmo menu no topo e no botão direito
+fn editar(m: &mut Menu, texto: State<Document>) {
+    let (desfaz, refaz, nada) = texto.with(|t| (t.can_undo(), t.can_redo(), t.selection().is_empty()));
+    let mut item = |nome, tecla, pode, comando| match pode {
+        true => m.item(nome, tecla, move || seiva::edit(comando)),
+        false => m.disabled_item(nome, tecla),
+    };
+    item("Desfazer", "Ctrl+Z", desfaz, Edit::Undo);
+    item("Refazer", "Ctrl+Shift+Z", refaz, Edit::Redo);
+    item("Recortar", "Ctrl+X", !nada, Edit::Cut);
+    item("Copiar", "Ctrl+C", !nada, Edit::Copy);
+    item("Colar", "Ctrl+V", true, Edit::Paste);
+    item("Selecionar tudo", "Ctrl+A", true, Edit::SelectAll);
+}
+
+fn bloco(ui: &mut Ui, texto: State<Document>) {
+    let busca = ui.saved("busca", String::new);
+    let achou = ui.remember(|| true);
+    let proxima = move || {
+        texto.update(|t| {
+            let onde = t.find(&busca.get(), t.selection().end);
+            achou.set(onde.is_some());
+            onde.into_iter().for_each(|o| t.select(o));
+        })
+    };
+    ui.row(Modifier::new().fill_width().gap(8).align(Align::Center), |ui| {
+        ui.text_field_submit(Modifier::new().weight(1), &busca.get(), "Buscar no texto", move |t| busca.set(t), proxima);
+        ui.tonal_button("Próxima", proxima);
+    });
+    let area = Modifier::new().fill_width().weight(1).autofocus().context_menu(move |m| editar(m, texto));
+    ui.text_area(area, texto, "Escreva alguma coisa");
+    let (linha, coluna) = texto.with(|t| t.position());
+    let escolhidas = texto.with(|t| t.text()[t.selection()].chars().count());
+    let estado = match escolhidas {
+        _ if !achou.get() => "Não encontrado".into(),
+        0 => format!("Linha {linha}, coluna {coluna}"),
+        n => format!("{n} selecionados"),
+    };
+    ui.text_with(Modifier::new().color(ui.theme().on_surface_variant), estado);
+}
+
+fn lista(ui: &mut Ui, m: Modifier, item: State<Option<usize>>, aviso: State<Option<String>>) {
+    let abrir = move || aviso.set(item.get().map(|i| format!("Item {} aberto", i + 1)));
+    let m = m.autofocus().on_double_click(abrir).on_key(move |tecla| if tecla == key::ENTER { abrir() });
+    let m = m.context_menu(move |m| match item.get() {
+        Some(i) => m.item(format!("Abrir item {}", i + 1), "Enter", abrir),
+        None => m.disabled_item("Abrir", "Enter"),
+    });
+    let apagado = ui.theme().on_surface_variant;
+    ui.list(m, 10_000, 28, item.get(), move |i| item.set(i), |ui, i| {
+        ui.text_with(Modifier::new().weight(1), format!("Item {}", i + 1));
+        ui.text_with(Modifier::new().color(apagado), format!("{} KB", i * 7919 % 1000));
+    });
+}
+
+fn imagens(ui: &mut Ui) {
+    let quadro = ui.remember(paisagem);
+    ui.text("A imagem cabe no espaço que houver:");
+    ui.image(Modifier::new().fill_width().height(ui.window_size().1 / 3), &quadro.get());
+    ui.row(Modifier::new().gap(12).align(Align::Center), |ui| {
+        for lado in [96, 48, 24] {
+            ui.image(Modifier::new().size(lado, lado), &quadro.get());
+        }
+    });
+}
+/// Um pôr do sol, calculado ponto a ponto. Os cantos são transparentes.
+fn paisagem() -> Image {
+    const L: i32 = 480;
+    const A: i32 = 320;
+    let ponto = |i: i32| {
+        let (x, y) = (i % L, i / L);
+        let do_sol = (x - 330) * (x - 330) + (y - 150) * (y - 150);
+        let morro = |meio: i32, alto: i32, largo: i32| y > alto + (x - meio) * (x - meio) / largo;
+        let cor = match () {
+            _ if morro(120, 200, 260) => mix(0x2E6B52, 0x17402F, (y - 180).clamp(0, 255) as u32),
+            _ if morro(390, 190, 420) => mix(0x4E8C6A, 0x2A5A45, (y - 180).clamp(0, 255) as u32),
+            _ if do_sol < 42 * 42 => 0xFFF1C9,
+            _ => mix(0x5B5EA6, 0xF7A66B, (y * 255 / 230) as u32),
+        };
+        let (cx, cy) = ((24 - x).max(x - (L - 25)).max(0), (24 - y).max(y - (A - 25)).max(0));
+        // O alfa vai em cima da cor; no canto redondo, diminui em três pontos.
+        let fora = (cx * cx + cy * cy - 23 * 23) / 46;
+        ((255 - (fora * 85).clamp(0, 255)) as u32) << 24 | cor
+    };
+    Image::new(L, A, (0..L * A).map(ponto).collect())
+}
+
+fn controles(ui: &mut Ui, nome: State<String>, pergunta: State<Option<Pergunta>>, aviso: State<Option<String>>) {
     let volume = ui.saved("volume", || 40u32);
     let avisos = ui.saved("avisos", || true);
     let tamanho = ui.saved("tamanho", || 1usize);
 
     ui.row(Modifier::new().gap(8), |ui| {
-        ui.button("Guardar", guardar);
-        ui.tonal_button("Apagar", perguntar);
-        ui.outlined_button("Limpar", move || nome.set(String::new()));
+        ui.button("Guardar", move || aviso.set(Some("Guardado!".into())));
+        ui.tonal_button("Apagar", move || pergunta.set(Some(Pergunta::Apagar)));
+        ui.outlined_button("Renomear", move || pergunta.set(Some(Pergunta::Renomear)));
         ui.text_button("Ajuda", || {});
     });
     ui.text_field(Modifier::new().fill_width(), &nome.get(), "Seu nome", move |t| nome.set(t));
