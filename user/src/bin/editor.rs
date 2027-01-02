@@ -14,6 +14,9 @@ const MARGIN: i32 = 8;
 const TOP: i32 = 6;
 const TEXT_H: i32 = ROWS as i32 * CH + 2 * TOP;
 const STATUS_H: i32 = 24;
+/// The items do what these letters do with Ctrl, in this order from 1.
+const MENUS: &str = "File\n\t1\tNew\tCtrl+N\n\t2\tOpen...\tCtrl+O\n\t-\n\t3\tSave\tCtrl+S\n";
+const MENU_KEYS: [char; 3] = ['n', 'o', 's'];
 const LIMIT: usize = 1 << 20;
 const HELP: &str = "Ctrl+S save   Ctrl+O open   Ctrl+N new";
 
@@ -245,6 +248,7 @@ impl Editor {
 
 fn main(args: &str) -> i64 {
     let mut w = Window::open("Editor", COLUMNS as i32 * CW + 2 * MARGIN, TEXT_H + STATUS_H).unwrap();
+    w.set_menus(MENUS).unwrap();
     let mut e = Editor::empty();
     if !args.trim().is_empty() {
         e.open(args.trim());
@@ -261,6 +265,7 @@ fn main(args: &str) -> i64 {
         while let Some(event) = next {
             match event {
                 Event::Key { code, ch, mods } => e.key(code, ch, mods),
+                Event::Menu(id) => e.key(0, MENU_KEYS.get(id as usize - 1).copied(), CTRL),
                 Event::Down { x, y } | Event::Drag { x, y } if (y as i32) < TEXT_H => {
                     let row = (y as i32 - TOP).max(0) / CH;
                     let column = (x as i32 - MARGIN + CW / 2).max(0) / CW;

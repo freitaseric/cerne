@@ -93,6 +93,8 @@ fn main(args: &str) -> i64 {
    must have the same one in every instance, or data ends up on the wrong disk.
    So do not move the others up when one cannot be used. After 5 failures in a
    row without an answered request, the kernel gives up.
+7. Print only if something is wrong. The driver starts beside the first programs,
+   and its text would end up in the middle of theirs.
 
 ## 4. Functions in `user::driver`
 
@@ -123,9 +125,10 @@ To wait for other descriptors as well, call `wait_interrupt(DRIVER_FD, 0)` and
 When the driver restarts, calls fail with `PeerGone`; connect again, which fails
 with `NotFound` for a moment. The name then leads to the new instance.
 
-`abi::net` describes the messages of network cards, and `abi::audio` those of sound
-cards. For sound, programs use `user::audio`. `system/audio/` is an example of a
-driver that serves several programs at once, and notices when one ends.
+`abi::net` describes the messages of network cards. `system/ethernet/` is such a
+driver, and its `src/test.rs` a client. `abi::audio` has those of sound cards, for
+which programs use `user::audio`. `system/audio/` serves several programs at once,
+and notices when one ends.
 
 ## 6. Tests
 

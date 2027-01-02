@@ -3,8 +3,10 @@ it, and finds it again after a restart. Run through ./run.sh test."""
 import hashlib, os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from qemu import Machine
+from packing import package, variant
 
-DISK, APP = "build/install.img", "build/tarefas.iso"
+DISK, PACKAGES = "build/install.img", "build/install-test"
+APP = f"{PACKAGES}/tarefas.iso"
 RED, SELECTED = "b3402e", "cfe5de"
 
 
@@ -38,7 +40,7 @@ def checksum(path):
 
 
 def open_installer():
-    m.press("Apps")
+    m.press("Applications")
     w = m.start("Installer")
     time.sleep(1)
     return w
@@ -50,40 +52,14 @@ def boot():
     return machine
 
 
-def title():
-    """Which page the wizard shows, by the width of its title"""
-    w = m.top("Installer")
-    width, pixels = m.screen()
-    ink = [x for y in range(w.y + 12, w.y + 52) for x in range(w.x + 14, w.x + 484)
-           if pixels[(y * width + x) * 3:][:3].hex() == "23272e"]
-    width = max(ink) - min(ink) if ink else 0
-    return "done" if 50 < width < 64 else "other"
+def page(title, seconds=30):
+    """Wait for a page of the wizard. Keys typed from then on are for it."""
+    return m.top(f"{title} - Installer", seconds)
 
 
-def update(version, size):
-    """Make a package of a newer version, as large as that."""
-    with open(APP, "rb") as f:
-        disc = f.read()
-    package = disc[21 * 2048:]
-    lengths = [int.from_bytes(package[i:i + 4], "little") for i in (8, 12, 16)]
-    parts, at = [], 20
-    for n in lengths:
-        parts.append(package[at:at + n])
-        at += n
-    parts[0] = parts[0].replace(b"version = 1.0.0", f"version = {version}".encode())
-    parts[2] = parts[2].ljust(size, b"\x5a")
-    data = b"CERNEAP1" + b"".join(len(p).to_bytes(4, "little") for p in parts) + b"".join(parts)
-    data += hashlib.sha256(data).digest()
-    head = bytearray(disc[:21 * 2048])
-    record = head.index(b"APP.PKG;1") - 33
-    head[record + 10:record + 18] = len(data).to_bytes(4, "little") + len(data).to_bytes(4, "big")
-    data = data.ljust(-(-len(data) // 2048) * 2048 + 300 * 1024, b"\0")
-    with open("build/update.iso", "wb") as f:
-        f.write(head + data)
-
-
-def wizard(disc, install):
-    """Open the package on a disc from Files, and go through the pages."""
+def wizard(disc, first):
+    """Open the package on a disc from Files, and go through the pages if it can
+    be installed."""
     m.insert(disc)
     time.sleep(1)
     m.start("Files")
@@ -91,13 +67,12 @@ def wizard(disc, install):
     m.type("\n")
     time.sleep(3)
     m.type("\n")
-    m.top("Installer")
-    time.sleep(2)
-    if install:
+    page(first)
+    if first == "Install Tarefas":
         m.type("\t\t ")  # Next
-        time.sleep(0.5)
-        m.type("\t \t\t\t ")  # accept the license, Next
-        time.sleep(0.5)
+        page("License")
+        m.type("\t \t\t\t ")  # accept it, Next
+        page("Options")
         m.type("\t\t\t ")  # Install
 
 
@@ -130,6 +105,10 @@ def terminal_line(w, row):
         text += glyphs.get(bytes(rows), "?")
     return text.strip()
 
+
+package("tarefas", PACKAGES)
+# As large as allowed, so that there is time to interrupt it
+UPDATE = variant("1.10.0", PACKAGES, size=4 << 20)
 
 # A disk with something on it must never be touched.
 with open(DISK, "wb") as f:
@@ -170,8 +149,9 @@ try:
         m.insert(None)
         time.sleep(0.5)
 
-    wizard(APP, install=True)
-    until(lambda: title() == "done", "the wizard gets to its end")
+    wizard(APP, "Install Tarefas")
+    page("Done")
+    print("ok  the wizard gets to its end")
     m.type("\t\t ")  # Finish, and open it
     m.top("Tarefas")
     time.sleep(0.3)
@@ -182,29 +162,31 @@ try:
     m.close_all()
 
     # An update that is cancelled, and one that the power cut interrupts
-    update("1.10.0", 3_500_000)
-    wizard("build/update.iso", install=True)
-    time.sleep(1)
+    wizard(UPDATE, "Install Tarefas")
+    page("Installing Tarefas")
     m.type("\t ")  # Cancel
-    until(lambda: title() == "other", "an update can be cancelled")
+    page("Not installed")
+    print("ok  an update can be cancelled")
     m.close_all()
     version_on_disk("1.0.0", "1.0.0 is still installed after cancelling")
-    wizard("build/update.iso", install=True)
-    time.sleep(1.5)
+    wizard(UPDATE, "Install Tarefas")
+    page("Installing Tarefas")
+    time.sleep(0.5)
     m.process.kill()
     m.process.wait()
     m = boot()
     version_on_disk("1.0.0", "1.0.0 is still installed after a power cut")
 
     # Once more, to the end
-    wizard("build/update.iso", install=True)
-    until(lambda: title() == "done", "the update is installed", 90)
+    wizard(UPDATE, "Install Tarefas")
+    page("Done", 120)
+    print("ok  the update is installed")
     m.type("\t\t ")
     m.top("Tarefas")
     m.close_all()
     version_on_disk("1.10.0", "the new version is registered")
-    wizard(APP, install=False)
-    check(title() == "other", "an older version is not installed over it")
+    wizard(APP, "Tarefas is installed")
+    print("ok  an older version is not installed over it")
     m.close_all()
     m.shut_down()
 

@@ -82,7 +82,8 @@ test)
     ${CARGO:-cargo} test -q --lib -p usb -p audio --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
-        ./app.sh package tarefas
+        # The tests package them, each with a key of its own.
+        ${CARGO:-cargo} build -q --release -p tarefas -p vitrine ${CARGO_FLAGS:-}
         jobs="$jobs _desktop _install $(cd tests/features && ls *.py 2> /dev/null | sed 's/\.py$//' || true)"
     else
         echo "python3 not found: skipping the desktop tests"
