@@ -12,4 +12,5 @@ bench = false
 
 [dependencies]
 abi = { path = "../abi" }
+cfs = { path = "../cfs" }
 font = { path = "../font" }
