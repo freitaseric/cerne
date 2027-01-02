@@ -56,6 +56,13 @@ pub fn halt_forever() -> ! {
     }
 }
 
+/// The last way to restart: without a table of handlers, any exception makes the
+/// CPU give up, and the PC starts again.
+pub fn reset_by_fault() -> ! {
+    let none = [0u16; 5];
+    unsafe { asm!("lidt [{}]", "int3", "ud2", in(reg) &none, options(noreturn)) }
+}
+
 pub fn load_page_table(phys: u64) {
     unsafe { asm!("mov cr3, {}", in(reg) phys, options(nostack, preserves_flags)) }
 }

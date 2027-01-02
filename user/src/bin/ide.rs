@@ -18,6 +18,7 @@ const IDENTIFY: u8 = 0xEC;
 const READ: u8 = 0x20;
 const WRITE: u8 = 0x30;
 const FLUSH: u8 = 0xE7;
+const STANDBY: u8 = 0xE0;
 const BUSY: u8 = 0x80;
 const FAULT: u8 = 0x20;
 const DATA_READY: u8 = 0x08;
@@ -87,6 +88,16 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
             Some(Disk { sectors: Some(n), .. }) => Answer::Info(n, false),
             Some(d) => Answer::Info(cd::sectors(|p, out| d.packet(p, out)).unwrap_or(0), true),
         });
+    }
+    if m.op == block::STOP {
+        let mut result = Ok(Answer::Value(0));
+        for d in disks.iter().flatten().filter(|d| d.sectors.is_some()) {
+            for command in [FLUSH, STANDBY] {
+                let done = d.channel.command(d.slave, 0, 0, command).and_then(|_| d.channel.wait(false));
+                result = done.and(result);
+            }
+        }
+        return result;
     }
     let disk = disk.ok_or(Errno::NotFound)?;
     let ch = disk.channel;

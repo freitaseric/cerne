@@ -12,6 +12,7 @@ bench = false
 
 [dependencies]
 abi = { path = "../abi" }
+acpi = { path = "../acpi" }
 boot = { path = "../boot" }
 cfs = { path = "../cfs" }
 esp = { path = "../esp" }

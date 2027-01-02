@@ -140,6 +140,7 @@ fn dispatch(call: Sys, [a, b, c, d]: [u64; 4]) -> Result<u64, Errno> {
         }
         Sys::PrepareDisk => crate::prepare_disk(&path(me, a, b)?).map(|_| 0),
         Sys::InstallDisk => crate::install::start(&path(me, a, b)?).map(|_| 0),
+        Sys::Power => crate::power::request(&me.name, a).map(|_| 0),
         Sys::DmaAddress => {
             // Endpoints do not travel, so only a driver has one with a device.
             let Ok(Handle::Server(driver)) = me.handle(DRIVER_FD) else { return Err(Errno::Denied) };

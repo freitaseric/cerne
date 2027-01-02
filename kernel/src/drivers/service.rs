@@ -14,7 +14,7 @@ use crate::{log, process, sched};
 use abi::{block, Errno, FOREVER, MAX_MESSAGE, O_WRITE};
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 /// How often one request is tried before its caller gets an error.
 const ATTEMPTS: u32 = 3;
@@ -51,6 +51,8 @@ pub struct Service {
     image: Vec<u8>,
     grants: Grants,
     timeout_ms: u64,
+    /// Does it answer `abi::block`?
+    has_disks: AtomicBool,
     link: SpinLock<Link>,
     changed: WaitQueue,
     answered: AtomicU64,
@@ -67,6 +69,7 @@ impl Service {
             image: process::read_image(program)?,
             grants,
             timeout_ms,
+            has_disks: AtomicBool::new(false),
             link: SpinLock::new(Link { instance: None, starts: 0, stopped: false }),
             changed: WaitQueue::new(),
             answered: AtomicU64::new(0),
@@ -133,7 +136,10 @@ impl Service {
     /// Send a request, surviving driver crashes. `valid` inspects successful
     /// answers; the driver is not trusted to get them right.
     fn request(&self, msg: &Msg, valid: impl Fn(&Msg) -> bool) -> Result<Msg, Errno> {
-        for attempt in 0..ATTEMPTS {
+        self.try_request(msg, ATTEMPTS, valid)
+    }
+    fn try_request(&self, msg: &Msg, attempts: u32, valid: impl Fn(&Msg) -> bool) -> Result<Msg, Errno> {
+        for attempt in 0..attempts {
             let (endpoint, pid) = self
                 .changed
                 .wait_limited(RESTART_WAIT_MS, false, || {
@@ -169,6 +175,24 @@ impl Service {
             drop(old);
         }
         Err(Errno::Io)
+    }
+}
+
+/// The running drivers
+pub fn pids() -> Vec<sched::Pid> {
+    SERVICES.lock().iter().filter_map(|s| s.link.lock().instance.as_ref().map(|i| i.1)).collect()
+}
+/// End all drivers for good, those of disks in the way that disks want it. Each
+/// gets one chance: a request that is late must not keep the computer on.
+pub fn stop_all() {
+    let services = SERVICES.lock().clone();
+    for s in services {
+        if s.has_disks.load(Relaxed) {
+            if let Err(e) = s.try_request(&Msg { op: block::STOP, ..Msg::default() }, 1, |_| true) {
+                log!("driver {} could not stop its disks: {e:?}", s.name);
+            }
+        }
+        s.stop();
     }
 }
 
@@ -276,6 +300,7 @@ fn has_sane_size(info: &Msg) -> bool {
 /// The disks that a block service offers, as (unit, disk).
 pub fn disks(service: &Arc<Service>) -> Result<Vec<(u64, Arc<dyn BlockDevice>)>, Errno> {
     let mut out: Vec<(u64, Arc<dyn BlockDevice>)> = Vec::new();
+    service.has_disks.store(true, Relaxed);
     for unit in 0..block::UNITS {
         let info = service.request(&Msg { op: block::INFO, args: [unit, 0, 0], ..Msg::default() }, has_sane_size)?;
         let sectors = (info.args[1] == 0).then_some(info.args[0]);

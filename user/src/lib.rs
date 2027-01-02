@@ -179,6 +179,10 @@ pub fn prepare_disk(name: &str) -> Result<()> {
 pub fn install_disk(name: &str) -> Result<()> {
     syscall(Sys::InstallDisk, [name.as_ptr() as u64, name.len() as u64, 0, 0]).map(drop)
 }
+/// Turn the computer off or restart it. See `Sys::Power`.
+pub fn power(how: Power) -> Result<()> {
+    syscall(Sys::Power, [how as u64, 0, 0, 0]).map(drop)
+}
 /// Collect children that have finished, without waiting.
 pub fn reap() {
     let mut code = 0i64;

@@ -335,6 +335,17 @@ pub fn kill(pid: Pid) -> Result<(), Errno> {
     s.wake(pid);
     Ok(())
 }
+/// The same for all processes but these. Returns how many have not ended yet.
+pub fn kill_all_but(kept: &[Pid]) -> usize {
+    let mut s = SCHED.lock();
+    let ends = |e: &Entry| e.task.is_process && !matches!(e.state, State::Zombie(_)) && !kept.contains(&e.task.pid);
+    let pids: Vec<Pid> = s.tasks.values().filter(|e| ends(e)).map(|e| e.task.pid).collect();
+    for &pid in &pids {
+        s.entry(pid).killed = true;
+        s.wake(pid);
+    }
+    pids.len()
+}
 pub fn current_killed() -> bool {
     let mut s = SCHED.lock();
     let pid = s.current;

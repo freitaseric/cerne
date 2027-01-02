@@ -9,3 +9,6 @@ pub const READ: u32 = 2;
 /// Answer: args[0] = sectors written.
 pub const WRITE: u32 = 3;
 pub const FLUSH: u32 = 4;
+/// The computer is about to be turned off or restarted: flush all units and stop
+/// the controller. No other request follows. `args` are not used.
+pub const STOP: u32 = 5;

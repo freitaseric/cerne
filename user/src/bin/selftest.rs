@@ -149,6 +149,7 @@ fn child(args: &str) -> i64 {
                 println!("{:?}", if what == "install-disk" { install_disk(name) } else { prepare_disk(name) });
                 return 0;
             }
+            "turn-off" => return if user::power(Power::Off) == Err(Errno::Denied) { 7 } else { 0 },
             "checksum" => return checksum(&args["checksum ".len()..]),
             "power" => return power(n),
             "write-pattern" => {
@@ -277,6 +278,14 @@ fn bad_programs() {
     for (len, error) in [(PATH_MAX + 1, Errno::TooBig), (PATH_MAX, Errno::Invalid), (usize::MAX, Errno::TooBig)] {
         assert_eq!(syscall(Sys::InstallDisk, [long.as_ptr() as u64, len as u64, 0, 0]), Err(error));
     }
+    for how in [0, 3, 1 << 32 | 1, u64::MAX] {
+        assert_eq!(syscall(Sys::Power, [how, 0, 0, 0]), Err(Errno::Invalid));
+    }
+    // Only programs of the system may do it; tests/features/power.py does.
+    write_file("/tmp/other", &read_file(ME, 4 << 20).unwrap()).unwrap();
+    let other = spawn("/tmp/other", "turn-off").unwrap();
+    assert_eq!(wait(other), Ok((other, 7)), "a program that is not the system's may turn the computer off");
+    unlink("/tmp/other").unwrap();
     assert_eq!(spawn("/bin/none", ""), Err(Errno::NotFound));
     assert_eq!(spawn("/bin", ""), Err(Errno::IsDir));
     // Damage a real program's headers in many ways: loading may fail or the

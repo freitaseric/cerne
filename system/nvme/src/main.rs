@@ -33,6 +33,9 @@ const ENTRY_SIZES: u32 = 6 << 16 | 4 << 20;
 const READY: u32 = 1;
 const FATAL: u32 = 2;
 const IS_SHUT_DOWN: u32 = 3 << 2;
+/// What to write to SHUTDOWN for an orderly one, and what IS_SHUT_DOWN is then
+const SHUT_DOWN: u32 = 1 << 14;
+const DOWN: u32 = 2 << 2;
 
 // Commands for the administration queue
 const CREATE_SUBMISSIONS: u32 = 1;
@@ -293,5 +296,27 @@ impl Disks for Controller {
     fn flush(&mut self, unit: usize) -> Result<()> {
         let namespace = self.namespace(unit)?;
         self.run(IO, command(FLUSH, namespace, 0, 0, [0; 3]))
+    }
+    fn stop(&mut self) -> Result<()> {
+        let r = self.registers;
+        let mut result = Ok(());
+        if r.read32(STATUS) & IS_SHUT_DOWN == 0 {
+            for unit in 0..self.namespaces.len() {
+                if self.namespaces[unit].1 != 0 {
+                    result = result.and(self.flush(unit));
+                }
+            }
+            // Without this, the disk counts an unsafe shutdown and may need
+            // longer to start the next time.
+            r.write32(CONFIGURATION, r.read32(CONFIGURATION) & !SHUTDOWN | SHUT_DOWN);
+        }
+        let start = uptime_ms();
+        while r.read32(STATUS) & IS_SHUT_DOWN != DOWN {
+            if uptime_ms() - start > TIMEOUT_MS {
+                return Err(Errno::TimedOut);
+            }
+            sleep_ms(1);
+        }
+        result
     }
 }
