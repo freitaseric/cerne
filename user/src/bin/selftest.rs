@@ -709,15 +709,20 @@ fn driver_failures() {
 /// program writes files, then compare them.
 fn disk_stress() -> i64 {
     let writer = spawn(ME, "disk-writer").unwrap();
-    let mut kills = 0;
+    let (mut kills, mut written) = (0, 0);
     let code = loop {
         sleep_ms(20 + kills * 37 % 90);
         let mut code = 0i64;
         if syscall(Sys::TryWait, [writer, &raw mut code as u64, 0, 0]).is_ok() {
             break code;
         }
-        // The last one may be gone, and the next not there yet.
-        kills += kill(disk_driver()[0]).is_ok() as u64;
+        // Each has to do some work first: the kernel gives up on a driver that
+        // ends again and again without any.
+        let size = list_dir("/disk").unwrap().iter().map(|f| f.2).sum::<u64>();
+        if size != written {
+            written = size;
+            kills += kill(disk_driver()[0]).is_ok() as u64;
+        }
     };
     assert_eq!(code, 0, "writing failed");
     let mut block = [0; 4096];
