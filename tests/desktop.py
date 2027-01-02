@@ -1,22 +1,25 @@
 """Uses the desktop like a person would, then checks what reached the disk.
-Run through ./run.sh test."""
+Run through ./run.sh test. Arguments, for tests of other hardware: the disk image,
+the driver of keyboard and mouse, options for QEMU."""
 import os, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from qemu import GREEN, Machine
 
-DISK = "build/desktop.img"
+DISK, INPUT, *OPTIONS = sys.argv[1:] or ["build/desktop.img", "ps2"]
+PICTURE, FAILURE = DISK.replace(".img", ".ppm"), DISK.replace(".img", "-failure.ppm")
 
 
 def check(condition, what):
     if not condition:
         if m.process.poll() is None:
-            m.screen("build/desktop-failure.ppm")
-        raise AssertionError(f"failed: {what}; see build/desktop-failure.ppm")
+            m.screen(FAILURE)
+        raise AssertionError(f"failed: {what}; see {FAILURE}")
     print("ok ", what)
 
 
-m = Machine(DISK, "")
+m = Machine(DISK, "", *OPTIONS)
 try:
+    m.wait_for(" mouse")
     m.start("Terminal")
     m.type("write /disk/a.txt Olá, AÇÃO! 1+1=2; ok?\n")
     m.start("Editor", "Untitled - Editor")
@@ -43,7 +46,7 @@ try:
     m.start("Files")
     m.start("Monitor")
     time.sleep(0.3)
-    m.screen("build/desktop.ppm")
+    m.screen(PICTURE)
 
     for _ in range(2):
         m.key("alt", "f4")
@@ -53,9 +56,11 @@ try:
     m.type("selftest rude-window\n")
     time.sleep(6)
 
-    m.type("kill ps2\n")
-    m.wait_for("driver ps2", 10)
+    found = m.log.count(b" mouse")
+    m.type(f"kill {INPUT}\n")
+    m.wait_for(f"driver {INPUT} (", 10)
     m.wait_for("ended with code 512")
+    m.until(lambda: m.windows() and m.log.count(b" mouse") > found, "the mouse is found again")
     time.sleep(1.5)
     m.type("write /disk/b.txt teclado de volta\n")
     m.type("kill ide\n")
