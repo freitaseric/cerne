@@ -9,6 +9,7 @@ mod clock;
 mod graphics;
 mod ide;
 mod input;
+pub mod partition;
 pub mod pci;
 mod ps2;
 pub mod service;

@@ -91,7 +91,7 @@ fn icon(name: &str) -> &'static [Shape] {
             line(6, 0xFFF0_6A2A, "M116 148 L160 74"),
             solid(0xFFF0_6A2A, "O128 128 10"),
         ] },
-        "installer" => const { &[
+        "installer" | "setup" => const { &[
             tile(0x8E8BFF, 0x4A3FD0),
             line(20, WHITE, "M128 52 L128 140 M90 106 L128 144 L166 106"),
             line(20, 0xFFD8_D6FF, "M62 148 L62 188 C62 196 66 200 74 200 L182 200 C190 200 194 196 194 188 L194 148"),

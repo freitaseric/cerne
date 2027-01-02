@@ -14,6 +14,7 @@ Linux, or in WSL on Windows. The first build downloads two more Rust targets.
     ./run.sh test    # boots several times, runs the tests, uses the desktop
     ./run.sh cd x.iso  # the desktop, with this disc in the CD drive
     ./run.sh uefi    # the desktop, started by UEFI firmware as on a real PC
+    ./run.sh image   # the medium to install from, on a PC with UEFI
     ./run.sh iso     # bootable image for GRUB; needs grub-mkrescue and xorriso
 
 The keyboard layout is Brazilian ABNT2; use `KEYMAP=us ./run.sh` for a US one.
@@ -27,10 +28,10 @@ back. Files in `/disk` are kept in `build/disk.img`.
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
 EFI), at least 64 MB of memory, a hard disk that is **IDE**, **SATA** (AHCI) or
 **NVMe**, a CD drive that is **IDE** or **SATA**, and a mouse that is **PS/2** or
-on a **USB 3** (xHCI) controller. Start it from the .iso. The system itself is not
-installed: it always starts from the disc, and `/disk` keeps your files and
+on a **USB 3** (xHCI) controller. Start it from the .iso. This way the system is
+not installed: it always starts from the disc, and `/disk` keeps your files and
 applications. On first use, open Applications > Installer in the Dock, which sets
-up the empty disk.
+up the empty disk. To install the system itself, the machine needs UEFI; see below.
 
 Tested with QEMU only.
 
@@ -49,6 +50,29 @@ FAT32 partition, which `esp/` writes:
 The loader keeps the resolution that the firmware chose, unless the system cannot
 use it: it needs 32-bit RGB pixels, at most 4 million of them, below 4 GiB. If
 something is wrong, it says so on the screen.
+
+### Installing it on a disk
+
+`./run.sh image` makes `build/cerne.img`, the installation medium. It is the image
+of a whole disk: write it to a USB stick as it is, or give it to a virtual machine
+with UEFI as a second disk. Started from there, open Applications > Install Cerne
+(`system/setup/`). It takes a whole disk of at least 322 MiB, on IDE, SATA or NVMe,
+and **erases everything on it**, an older Cerne with its files included. You have to
+type the disk's name first. Until then nothing is written to any disk: started from
+the medium, the system does not even mount one, so there is no `/disk`.
+
+The kernel does the work (`install.rs`), and refuses it unless it was started from
+the medium, which the option `medium` in `cerne/options.txt` tells it. Secure Boot
+has to be off. The disk gets a GUID partition table with two partitions:
+
+- 256 MiB of FAT32 with the files above, without the option `medium`. That is room
+  for several copies of the system.
+- The rest for `/disk`. The kernel finds it by its type, and prefers the one on the
+  disk that it was started from.
+
+The old partition tables are erased first, and the new ones written last, after
+everything else was read back and compared. So a disk starts a complete system or,
+after a power cut in between, none; then install again.
 
 ## Your own applications
 
@@ -316,8 +340,11 @@ mounted, and older versions cannot read them afterwards. If such a disk is full,
 it can be read and files can be deleted, and it gets the journal once there are
 256 KiB free.
 
-A disk is formatted only if it begins with the marker `CERNEFMT`, which
-`run.sh` writes to new images. Any other unknown disk is left alone.
+A disk that is in use for something else is erased only by installing the system
+on it: started from the installation medium, and with the disk's name typed by you.
+Everywhere else, a disk is formatted only if it begins with the marker `CERNEFMT`,
+which `run.sh` writes to new images, or if it is empty and you set it up in the
+Installer. Any other unknown disk is left alone.
 
 ## Origin and license
 

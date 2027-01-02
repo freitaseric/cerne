@@ -9,6 +9,9 @@ pub const KERNEL: &str = "cerne/kernel";
 pub const OPTIONS: &str = "cerne/options.txt";
 /// Every file in here becomes a program in /bin.
 pub const PROGRAMS: &str = "cerne/bin";
+/// The option that makes this the installation medium, from which the system can
+/// be installed on a disk. The installed one does not have it.
+pub const MEDIUM: &str = "medium";
 
 pub const MAX_MODULES: usize = 64;
 pub const MAX_REGIONS: usize = 64;
@@ -16,12 +19,12 @@ pub const MAX_REGIONS: usize = 64;
 /// First argument of the kernel's entry point; the second is the physical
 /// address of a `Handoff`. Change it whenever `Handoff` changes, so that a
 /// loader and a kernel that do not fit together are noticed.
-pub const MAGIC: u32 = 0xCE24_E001;
+pub const MAGIC: u32 = 0xCE24_E002;
 
 /// How the loader enters the kernel, at the entry point that its ELF file
 /// names: 64-bit mode, interrupts off, the first 4 GiB mapped one to one, and
 /// every segment copied to its physical address. All memory in `ram` is free
-/// except for the kernel and the modules. All addresses are below 4 GiB.
+/// except for the kernel, the modules and the files for installing. All addresses are below 4 GiB.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Handoff {
@@ -40,6 +43,12 @@ pub struct Handoff {
     pub _pad: u32,
     /// The ACPI root pointer, or 0
     pub rsdp: u64,
+    /// The id of the partition we come from, in a GUID partition table, or zeros
+    pub partition: [u8; 16],
+    /// On the installation medium, the files `KERNEL` and `LOADER` as
+    /// [start, end]: what the system cannot read later but has to install.
+    pub kernel_file: [u64; 2],
+    pub loader_file: [u64; 2],
 }
 
 #[repr(C)]

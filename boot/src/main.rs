@@ -80,14 +80,44 @@ fn allocate(size: u64, kind: u32, floor: u64) -> u64 {
     }
 }
 
+/// The partition that the loader itself was read from
+fn boot_device(image: Handle) -> Handle {
+    let mut loaded = null_mut();
+    unsafe {
+        let status = (services().handle_protocol)(image, &LOADED_IMAGE, &mut loaded);
+        check(status, format_args!("Cannot find the boot device"));
+        (*(loaded as *const LoadedImage)).device
+    }
+}
+
+/// The id of a partition in a GUID partition table, zeros for anything else
+fn partition_id(device: Handle) -> [u8; 16] {
+    let mut found = null_mut();
+    unsafe {
+        if failed((services().handle_protocol)(device, &DEVICE_PATH, &mut found)) {
+            return [0; 16];
+        }
+        let mut at = found as *const u8;
+        loop {
+            let node = (at as *const PathNode).read_unaligned();
+            if node.kind[0] == END || (node.length as usize) < size_of::<PathNode>() {
+                return [0; 16];
+            }
+            if node.kind == PARTITION {
+                let p = (at.add(size_of::<PathNode>()) as *const PartitionNode).read_unaligned();
+                return if p.id_kind == 2 { p.id } else { [0; 16] };
+            }
+            at = at.add(node.length as usize);
+        }
+    }
+}
+
 struct Node(*mut File);
 impl Node {
-    fn boot_partition(image: Handle) -> Self {
-        let (mut loaded, mut fs, mut root) = (null_mut(), null_mut(), null_mut());
+    fn root(device: Handle) -> Self {
+        let (mut fs, mut root) = (null_mut(), null_mut());
         unsafe {
             let s = services();
-            check((s.handle_protocol)(image, &LOADED_IMAGE, &mut loaded), format_args!("Cannot find the boot device"));
-            let device = (*(loaded as *const LoadedImage)).device;
             check((s.handle_protocol)(device, &FILE_SYSTEM, &mut fs), format_args!("Cannot find the boot partition"));
             let fs = fs as *mut FileSystem;
             check(((*fs).open_volume)(fs, &mut root), format_args!("Cannot read the boot partition"));
@@ -134,6 +164,8 @@ fn bytes((start, end): (u64, u64)) -> &'static [u8] {
 
 /// The kernel as it has to be in memory, still somewhere else
 struct Kernel {
+    /// The file itself
+    file: [u64; 2],
     image: u64,
     start: u64,
     end: u64,
@@ -142,7 +174,8 @@ struct Kernel {
 
 impl Kernel {
     fn load(root: &Node) -> Self {
-        let file = bytes(root.load(boot::KERNEL, 0));
+        let (at, file_end) = root.load(boot::KERNEL, 0);
+        let file = bytes((at, file_end));
         let bad = || -> ! { panic!("{} is damaged", boot::KERNEL) };
         let number = |at: u64, size: usize| -> u64 {
             let Some(b) = (at as usize).checked_add(size).and_then(|end| file.get(at as usize..end)) else { bad() };
@@ -170,7 +203,7 @@ impl Kernel {
             }
             unsafe { ((image + place(h).0 - start) as *mut u8).copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         }
-        Self { image, start, end, entry: number(24, 8) }
+        Self { file: [at, file_end], image, start, end, entry: number(24, 8) }
     }
 }
 
@@ -353,7 +386,8 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
         panic!("The firmware uses 5-level page tables, which are not supported");
     }
 
-    let root = Node::boot_partition(image);
+    let device = boot_device(image);
+    let root = Node::root(device);
     let kernel = Kernel::load(&root);
     let floor = kernel.end;
     let info_at = allocate(size_of::<Handoff>() as u64, LOADER_DATA, floor);
@@ -364,6 +398,13 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
         }
     }
     load_programs(&root, info, floor);
+    info.partition = partition_id(device);
+    if info.command_line.as_str().split(' ').any(|o| o == boot::MEDIUM) {
+        let [start, _] = kernel.file;
+        // Not where the kernel itself is going to be
+        info.kernel_file = if start < floor { root.load(boot::KERNEL, floor).into() } else { kernel.file };
+        info.loader_file = root.load(boot::LOADER, floor).into();
+    }
     info.rsdp = find_acpi();
 
     let tables = identity_map(floor);

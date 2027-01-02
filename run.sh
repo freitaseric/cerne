@@ -5,6 +5,8 @@
 # ./run.sh test <name>   only tests/features/<name>.py
 # ./run.sh uefi   like a real PC: started by UEFI firmware, from a disk image
 #                 (build/disk-boot.img). OVMF=<file> if the firmware is not found
+# ./run.sh image  build the installation medium, build/cerne.img: for a USB stick,
+#                 or as a disk of a virtual machine with UEFI
 # ./run.sh iso    build a bootable image, build/cerne.iso (needs grub, xorriso).
 #                 On macOS, set GRUB_MKRESCUE to a grub-mkrescue for i386-pc
 # ./run.sh cd <file.iso>   start the desktop with this disc in the CD drive
@@ -40,19 +42,25 @@ qemu() { # disk, kernel command line, extra options
     local disk=$1 options=$2; shift 2
     machine "$disk" -kernel $BIN/kernel -initrd "${modules%,}" -append "exit=qemu keymap=$KEYMAP $options" "$@"
 }
-uefi() { # the same, but the firmware starts our loader from a disk of its own
-    local disk=$1 options=$2 image=${1%.img}-boot.img firmware=${OVMF:-} f; shift 2
+image() { # output, kernel command line: a disk that UEFI starts the system from
+    ${CARGO:-cargo} build -q --release -p boot --bin bootx64 --target x86_64-unknown-uefi
+    ${CARGO:-cargo} run -q --release -p image --target "$(host)" -- "$1" \
+        target/x86_64-unknown-uefi/release/bootx64.efi $BIN/kernel "$2" \
+        $(for p in $PROGRAMS; do echo "$BIN/$p"; done)
+}
+firmware() { # disk, extra options: UEFI firmware starts what it finds on the disks
+    local disk=$1 firmware=${OVMF:-} f; shift
     for f in "$(dirname "$(command -v qemu-system-x86_64)")/../share/qemu/edk2-x86_64-code.fd" \
         /usr/share/OVMF/OVMF_CODE{_4M,}.fd /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE{.4m,}.fd; do
         [ -n "$firmware" ] || [ ! -f "$f" ] || firmware=$f
     done
     [ -n "$firmware" ] || { echo "No UEFI firmware for QEMU found (OVMF). Set OVMF=<file>."; exit 2; }
-    ${CARGO:-cargo} build -q --release -p boot --bin bootx64 --target x86_64-unknown-uefi
-    ${CARGO:-cargo} run -q --release -p image --target "$(host)" -- "$image" \
-        target/x86_64-unknown-uefi/release/bootx64.efi $BIN/kernel "exit=qemu keymap=$KEYMAP $options" \
-        $(for p in $PROGRAMS; do echo "$BIN/$p"; done)
-    machine "$disk" -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
-        -drive "file=$image,format=raw,if=virtio,readonly=on" "$@"
+    machine "$disk" -drive "if=pflash,format=raw,readonly=on,file=$firmware" "$@"
+}
+uefi() { # like qemu, but the firmware starts our loader from a disk of its own
+    local disk=$1 options=$2 image=${1%.img}-boot.img; shift 2
+    image "$image" "exit=qemu keymap=$KEYMAP $options"
+    firmware "$disk" -drive "file=$image,format=raw,if=virtio,readonly=on" "$@"
 }
 run() { # qemu or uefi with the disk that is kept; status 33 is a regular end
     local start=$1; shift
@@ -77,7 +85,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p netstack -p package -p picture -p seiva -p tarefas -p vitrine --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p netstack -p package -p picture -p seiva -p setup -p tarefas -p vitrine --target "$(host)"
     # The programs of drivers do not build here, only their libraries.
     ${CARGO:-cargo} test -q --lib -p usb -p audio --target "$(host)"
     jobs="_boots"
@@ -116,8 +124,14 @@ _desktop)
     KEYMAP=br; python3 tests/desktop.py ;;
 _install)
     KEYMAP=br; python3 tests/install.py ;;
+_image) # output, options
+    image "$2" "exit=qemu keymap=$KEYMAP $3" ;;
+_firmware) # disk, options for QEMU
+    shift; EXEC=exec; firmware "$@" ;;
 _qemu | _uefi) # for tests/qemu.py
     start=${1#_}; shift; EXEC=exec; $start "$@" ;;
+image)
+    image build/cerne.img "medium keymap=$KEYMAP" ;;
 iso)
     rm -rf build/iso
     mkdir -p build/iso/boot/grub
@@ -135,5 +149,5 @@ iso)
     } > build/iso/boot/grub/grub.cfg
     ${GRUB_MKRESCUE:-grub-mkrescue} -o build/cerne.iso build/iso ;;
 *)
-    sed -n '2,14p' "$0"; exit 2 ;;
+    sed -n '2,16p' "$0"; exit 2 ;;
 esac

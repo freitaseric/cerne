@@ -27,6 +27,11 @@ pub struct BootInfo {
     pub screen: Option<Framebuffer>,
     /// Physical address of the ACPI root pointer. Multiboot does not tell.
     pub rsdp: Option<u64>,
+    pub by_uefi: bool,
+    /// What our own loader tells; see `Handoff`.
+    pub partition: [u8; 16],
+    pub kernel_file: [u64; 2],
+    pub loader_file: [u64; 2],
 }
 
 /// From our own UEFI loader
@@ -41,6 +46,10 @@ pub unsafe fn from_loader(info: u64) -> BootInfo {
         ram_count: h.ram_count as usize,
         screen: (h.width != 0).then_some(Framebuffer { phys: h.screen, info: size }),
         rsdp: (h.rsdp != 0).then_some(h.rsdp),
+        by_uefi: true,
+        partition: h.partition,
+        kernel_file: h.kernel_file,
+        loader_file: h.loader_file,
     }
 }
 
@@ -54,6 +63,10 @@ pub unsafe fn parse(info: u64) -> BootInfo {
         ram_count: 0,
         screen: None,
         rsdp: None,
+        by_uefi: false,
+        partition: [0; 16],
+        kernel_file: [0; 2],
+        loader_file: [0; 2],
     };
     let flags = word(0);
     if flags & (1 << 2) != 0 {

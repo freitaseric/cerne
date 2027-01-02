@@ -9,6 +9,7 @@ mod display;
 mod drivers;
 mod file;
 mod fs;
+mod install;
 mod ipc;
 mod mm;
 mod multiboot;
@@ -19,10 +20,10 @@ mod sync;
 mod syscall;
 
 use abi::{Errno, O_READ, O_WRITE};
-use alloc::{boxed::Box, format, string::String, sync::Arc, vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use boot::Module;
 use sync::{Mutex, SpinLock};
-use drivers::{serial, Device};
+use drivers::{partition, serial, BlockDevice, Device};
 use file::{Handle, OpenFile};
 use multiboot::BootInfo;
 
@@ -63,12 +64,12 @@ fn init_memory(boot: &BootInfo) {
         static __bss_end_phys: u8;
     }
     // Everything below the end of the kernel, including the BIOS area, plus
-    // the programs that the boot loader put into memory.
-    let mut reserved = [(0, 0); boot::MAX_MODULES + 1];
+    // the files that the boot loader put into memory.
+    let mut reserved = [(0, 0); boot::MAX_MODULES + 3];
     reserved[0] = (0, &raw const __bss_end_phys as u64);
-    for (r, m) in reserved[1..].iter_mut().zip(&boot.modules[..boot.module_count]) {
-        *r = (m.start, m.end);
-    }
+    let files = boot.modules[..boot.module_count].iter().map(|m| (m.start, m.end));
+    let files = files.chain([boot.kernel_file, boot.loader_file].map(|[start, end]| (start, end)));
+    reserved[1..].iter_mut().zip(files).for_each(|(r, f)| *r = f);
     for &[start, end] in &boot.ram[..boot.ram_count] {
         mm::frame::add_region(start, end, &reserved);
     }
@@ -88,10 +89,11 @@ extern "C" fn start_system(boot: u64) -> ! {
 
     let test = options.split(' ').any(|o| o == "selftest");
 
+    install::init(&boot);
     // Programs first: some of them are drivers.
     mount_memory(&boot).expect("mounting file systems");
     drivers::init(test);
-    mount_disk().expect("mounting the disk");
+    mount_disk(&boot.partition).expect("mounting the disk");
     if test {
         drivers::self_test();
     }
@@ -144,26 +146,51 @@ fn mount_memory(boot: &BootInfo) -> Result<(), Errno> {
         let name = name.as_str().split(' ').next().unwrap_or("").rsplit('/').next().unwrap_or("");
         let image = unsafe { core::slice::from_raw_parts(mm::phys_to_ptr::<u8>(start), (end - start) as usize) };
         fs::create(&format!("/bin/{name}"), fs::Kind::File)?.write_at(0, image)?;
-        mm::frame::release_reserved(start, end);
+        if !install::keeps_modules() {
+            mm::frame::release_reserved(start, end);
+        }
     }
 
     Ok(())
 }
 
-/// Use the first disk with our file system as /disk.
-fn mount_disk() -> Result<(), Errno> {
+/// Use the first disk with our file system as /disk: a partition of it or, if it
+/// has no partition table, all of it. The disk that the system was started from,
+/// which has the partition `started`, is the first one to try.
+fn mount_disk(started: &[u8; 16]) -> Result<(), Errno> {
+    if install::is_medium() {
+        log!("started from the installation medium; all disks are left alone");
+        return Ok(());
+    }
+    let mut disks = Vec::new();
     for (name, device) in drivers::devices() {
         let Device::Block(disk) = device else { continue };
         if disk.is_removable() {
             continue;
         }
-        match fs::cfs::mount(disk) {
-            Ok(root) => {
-                attach_disk(&name, root)?;
-                break;
+        match partition::list(&*disk) {
+            Ok(parts) => disks.push((name, disk, parts)),
+            Err(e) => log!("{name}: cannot read: {e:?}"),
+        }
+    }
+    disks.sort_by_key(|(_, _, parts)| !parts.iter().flatten().any(|p| p.id == *started));
+    for (name, disk, parts) in disks {
+        let volumes: Vec<Arc<dyn BlockDevice>> = match parts {
+            None => vec![disk],
+            Some(parts) => {
+                let ours = parts.iter().filter(|p| p.kind == esp::gpt::CERNE);
+                ours.map(|p| partition::Partition::new(disk.clone(), p.first, p.sectors) as _).collect()
             }
-            Err(Errno::NotFound) => log!("{name}: no known file system, left alone"),
-            Err(e) => log!("{name}: cannot mount: {e:?}"),
+        };
+        if volumes.is_empty() {
+            log!("{name}: no partition of ours, left alone");
+        }
+        for volume in volumes {
+            match fs::cfs::mount(volume) {
+                Ok(root) => return attach_disk(&name, root),
+                Err(Errno::NotFound) => log!("{name}: no known file system, left alone"),
+                Err(e) => log!("{name}: cannot mount: {e:?}"),
+            }
         }
     }
     Ok(())
@@ -175,10 +202,14 @@ fn attach_disk(name: &str, root: Arc<dyn fs::Node>) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Format a disk at the user's request, if nothing is on it.
+/// Format a disk at the user's request, if nothing is on it. For those with
+/// something on them, there is only `install`.
 pub fn prepare_disk(name: &str) -> Result<(), Errno> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock();
+    if install::is_medium() {
+        return Err(Errno::Denied);
+    }
     let Some(Device::Block(disk)) = drivers::device(name) else { return Err(Errno::NotFound) };
     if disk.is_removable() {
         return Err(Errno::Denied);
@@ -198,9 +229,7 @@ pub fn prepare_disk(name: &str) -> Result<(), Errno> {
             return Err(Errno::Exists);
         }
     }
-    part.truncate(drivers::SECTOR);
-    part[..8].copy_from_slice(fs::cfs::FORMAT_ME);
-    disk.write(0, &part)?;
+    disk.write(0, &fs::cfs::marker())?;
     attach_disk(name, fs::cfs::mount(disk)?)
 }
 
