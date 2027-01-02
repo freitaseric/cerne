@@ -47,6 +47,7 @@ impl Desktop {
             return;
         }
         if self.mods & ALT != 0 && code == key::TAB {
+            // Also brings back minimized ones
             if let Some(w) = self.windows.first() {
                 self.raise(w.id);
             }
@@ -76,7 +77,7 @@ impl Desktop {
             let button = e.state & LEFT != 0;
             self.drag(grab, x, y, button);
             if !button {
-                self.grab = None;
+                self.drop_grab();
             }
         } else if pressed & RIGHT != 0 {
             if self.close_menu().is_none() {
@@ -86,9 +87,7 @@ impl Desktop {
             self.hover(x, y);
         }
         if e.wheel != 0 {
-            if let Some(w) = self.windows.iter().rev().find(|w| w.outer().contains(x, y)) {
-                w.send(Event::Wheel { by: e.wheel, x: (x - w.at.x) as i16, y: (y - w.at.y) as i16 });
-            }
+            self.window_wheel(e.wheel, x, y);
         }
     }
 

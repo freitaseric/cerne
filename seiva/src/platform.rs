@@ -107,7 +107,7 @@ mod cerne {
                 text => text.unwrap_or_default(),
             }
         }
-        // The desktop may not have menus, or other shapes of the pointer.
+        // The desktop may not have menus.
         fn set_menus(&mut self, menus: &str) {
             let _ = self.window.set_menus(menus);
         }
@@ -115,7 +115,7 @@ mod cerne {
             self.window.set_title(title);
         }
         fn set_pointer(&mut self, shape: u64) {
-            let _ = self.window.set_pointer(shape);
+            self.window.set_pointer(shape);
         }
     }
     impl Platform for Cerne {
@@ -124,7 +124,7 @@ mod cerne {
         }
         fn resize(&mut self, w: i32, h: i32) {
             // Without memory for it, the window stays as it is.
-            let _ = self.window.resize(w, h);
+            self.window.resize(w as u16, h as u16);
         }
         fn canvas(&mut self) -> Canvas<'_> {
             self.window.canvas()

@@ -18,7 +18,7 @@ fn main(args: &str) -> i64 {
     if !args.is_empty() {
         return child(args);
     }
-    let tests: [(&str, fn()); 16] = [
+    let tests: [(&str, fn()); 17] = [
         ("bad pointers are refused", bad_pointers),
         ("bad programs are refused", bad_programs),
         ("misbehaving programs die alone", isolation),
@@ -32,6 +32,7 @@ fn main(args: &str) -> i64 {
         ("memory can be shared", sharing),
         ("files in memory", || files("/tmp")),
         ("files on disk", || files("/disk")),
+        ("files move and have properties", moving),
         ("disk writes survive driver failures", driver_failures),
         ("a full disk recovers", full_disk),
         ("nothing leaks", leaks),
@@ -137,7 +138,29 @@ fn child(args: &str) -> i64 {
             }
             "rude-window" => return rude_window(),
             "window" => return obedient_window(&args["window ".len()..]),
+            "frame" => return resizable_window(&args["frame ".len()..]),
             "sse" => return sse(n),
+            "power" => return power(n),
+            "write-pattern" => {
+                let fd = open("/disk/pattern", O_WRITE | O_CREATE | O_TRUNC).unwrap();
+                let mut buf = [0; 32 << 10];
+                for at in (0..n as usize).step_by(buf.len()) {
+                    (0..buf.len()).for_each(|i| buf[i] = pattern(at + i));
+                    write_all(fd, &buf[..(n as usize - at).min(32 << 10)]).unwrap();
+                }
+                return 0;
+            }
+            // The first n bytes are the pattern; whatever follows is not looked at.
+            "check-pattern" => {
+                let fd = open("/disk/pattern", O_READ).unwrap();
+                let (mut buf, mut at) = ([0; 4096], 0);
+                while at < n as usize {
+                    let got = read(fd, &mut buf).unwrap().min(n as usize - at);
+                    assert!(got > 0 && (0..got).all(|i| buf[i] == pattern(at + i)), "damaged near byte {at}");
+                    at += got;
+                }
+                return 0;
+            }
             "orphan-maker" => {
                 spawn(ME, "exit 0").unwrap();
                 return 0;
@@ -211,6 +234,14 @@ fn bad_pointers() {
         assert_eq!(syscall(Sys::Open, [address, 8, O_READ, 0]), Err(Errno::Fault));
         assert_eq!(syscall(Sys::Spawn, [ME.as_ptr() as u64, ME.len() as u64, address, 8]), Err(Errno::Fault));
         assert_eq!(syscall(Sys::Wait, [0, address, 0, 0]), Err(Errno::Fault));
+        let (tmp, len) = ("/tmp/ptr".as_ptr() as u64, 8);
+        for call in [Sys::FileInfo, Sys::DiskInfo] {
+            assert_eq!(syscall(call, [address, len, &raw const fd as u64, 0]), Err(Errno::Fault));
+            assert_eq!(syscall(call, [tmp, len, address, 0]), Err(Errno::Fault));
+        }
+        assert_eq!(syscall(Sys::Rename, [address, len, tmp, len]), Err(Errno::Fault));
+        assert_eq!(syscall(Sys::Rename, [tmp, len, address, len]), Err(Errno::Fault));
+        assert_eq!(syscall(Sys::Rename, [tmp, len, tmp, u64::MAX]), Err(Errno::TooBig));
     }
     // The kernel must not write to our read-only pages on our behalf either.
     seek(fd, 0).unwrap();
@@ -368,7 +399,21 @@ fn connect_soon(name: &str) -> u64 {
     panic!("server {name} did not appear");
 }
 
+/// How several network frames travel in one message
+fn frames() {
+    let mut answer = [0; 20];
+    let used = net::add_frame(&mut answer, 0, b"first").unwrap();
+    let used = net::add_frame(&mut answer, used, b"").unwrap();
+    let used = net::add_frame(&mut answer, used, b"the third").unwrap();
+    assert_eq!((used, net::add_frame(&mut answer, used, b"")), (20, None));
+    assert!(net::frames(&answer).eq([&b"first"[..], b"", b"the third"]));
+    assert_eq!(net::frames(&answer[..19]).count(), 2); // cut off
+    let mac = [2, 0, 0, 1, 2, 0xFF];
+    assert_eq!(net::mac_from(net::mac_to(mac)), mac);
+}
+
 fn messages() {
+    frames();
     assert_eq!(connect("echo"), Err(Errno::NotFound));
     // One large message, then three clients at once.
     let server = spawn(ME, "echo-server 601").unwrap();
@@ -404,6 +449,16 @@ fn messages() {
     assert_eq!(receive(client, &mut m, 0), Err(Errno::BadFd));
     assert_eq!(call(server, &mut m, 0), Err(Errno::BadFd));
     assert_eq!(wait_interrupt(server, 0), Err(Errno::Denied));
+    // Only drivers speak for devices, and may tell them where memory is. A
+    // server in the same place as a driver's is not enough.
+    assert_eq!(listen("dev:net0"), Err(Errno::Denied));
+    assert_eq!(listen("dev:"), Err(Errno::Denied));
+    assert_eq!(server, DRIVER_FD);
+    let memory = create_memory(4096).unwrap();
+    for (fd, page) in [(memory, 0), (memory, 1), (client, 0), (99, 0), (u64::MAX, u64::MAX)] {
+        assert_eq!(dma_address(fd, page), Err(Errno::Denied));
+    }
+    close(memory).unwrap();
     m.data = KERNEL_ADDRESS;
     m.len = 8;
     assert_eq!(call(client, &mut m, 50), Err(Errno::Fault));
@@ -497,6 +552,7 @@ fn sharing() {
     assert_eq!(syscall(Sys::Open, [p as u64, 8, O_READ, 0]), Err(Errno::Fault)); // really gone
     assert_eq!(create_memory(MAX_SHARED + 1), Err(Errno::TooBig));
     assert_eq!(create_memory(0), Err(Errno::Invalid));
+    assert_eq!(dma_address(0, 0), Err(Errno::Denied));
     // Mapping counts toward the quota.
     let memory = create_memory(4 << 20).unwrap();
     let mut maps = [core::ptr::null_mut(); 10];
@@ -529,6 +585,9 @@ fn rude_window() -> i64 {
         ([10, 10, 0], [writer, small]),
         ([10, 10, 0], [small, file]),
         ([10, 10, u64::MAX], [small, writer]), // unknown options
+        ([10, 10, 8], [small, writer]),
+        ([10, 10, 1 << 48], [small, writer]),
+        ([10, 10, gui::RESIZABLE | gui::min_size(11, 1)], [small, writer]), // smaller than it may be
     ] {
         let mut m = user::message(gui::OPEN, args, &mut data, 5);
         m.handles = handles;
@@ -552,11 +611,40 @@ fn rude_window() -> i64 {
     call(fd, &mut m, 2000).unwrap();
     assert_eq!(m.op, 0);
     let id = m.args[0];
-    for (op, answer) in [(gui::COPY, Errno::Invalid as u32), (gui::CLOSE, 0), (gui::PASTE, Errno::NotFound as u32)] {
+    let invalid = Errno::Invalid as u32;
+    for (op, answer) in [(gui::COPY, invalid), (gui::RESIZE, invalid), (gui::CLOSE, 0), (gui::PASTE, Errno::NotFound as u32)] {
         let mut m = user::message(op, [id, 0, 0], &mut [0xFF; MAX_MESSAGE], MAX_MESSAGE);
         call(fd, &mut m, 2000).unwrap();
         assert_eq!(m.op, answer);
     }
+    // One that can change its size. More tries than the desktop can have files open
+    let mut m = user::message(gui::OPEN, [32, 32, gui::RESIZABLE | gui::NO_TITLE_BAR], &mut data, 5);
+    m.handles = [small, writer];
+    call(fd, &mut m, 2000).unwrap();
+    assert_eq!(m.op, 0);
+    let id = m.args[0];
+    for _ in 0..20 {
+        for (op, a, b, handle, good) in [
+            (gui::RESIZE, 0, 10, small, false),
+            (gui::RESIZE, 10, huge, small, false),
+            (gui::RESIZE, u64::MAX, u64::MAX, small, false),
+            (gui::RESIZE, 32, 33, small, false), // more pixels than memory
+            (gui::RESIZE, 10, 10, NO_HANDLE, false),
+            (gui::RESIZE, 10, 10, writer, false),
+            (gui::RESIZE, 1, 1, small, true), // not what it was asked for
+            (gui::RESIZE, 1024, 1, small, true),
+            (gui::POINTER, gui::shape::RESIZE_UP, 0, NO_HANDLE, true),
+            (gui::POINTER, gui::shape::RESIZE_UP + 1, 0, small, false),
+            (gui::POINTER, u64::MAX, 0, NO_HANDLE, false),
+        ] {
+            let mut m = user::message(op, [id, a, b], &mut data, 0);
+            m.handles[0] = handle;
+            call(fd, &mut m, 2000).unwrap();
+            assert_eq!(m.op == 0, good, "{op} {a} {b} {handle}");
+        }
+    }
+    let mut m = user::message(gui::CLOSE, [id, 0, 0], &mut data, 0);
+    call(fd, &mut m, 2000).unwrap();
     [events, writer, small, file, fd].iter().for_each(|&fd| close(fd).unwrap());
 
     // Windows come and go without a trace.
@@ -615,6 +703,56 @@ fn obedient_window(args: &str) -> i64 {
             }
             Some(Event::Hover { x, y }) => w.set_title(&format!("{args} hover {x} {y}")),
             Some(Event::RightDown { x, y }) => w.set_title(&format!("{args} right {x} {y}")),
+            _ => {}
+        }
+    }
+}
+
+/// Run by tests/features/windows.py. Its title says how large it is, and a
+/// line along the edges of its picture shows it. Keys make it behave badly.
+fn resizable_window(args: &str) -> i64 {
+    let (name, bare) = args.strip_prefix("bare ").map_or((args, 0), |name| (name, gui::NO_TITLE_BAR));
+    let options = gui::RESIZABLE | gui::min_size(200, 150) | bare;
+    let mut w = ui::Window::open_with(name, 300, 200, options).unwrap();
+    let show = |w: &mut ui::Window| {
+        let all = ui::rect(0, 0, w.w, w.h);
+        w.canvas().fill(all, ui::color::DANGER);
+        w.canvas().fill(all.grow(-4), ui::color::PAPER);
+        w.present();
+        w.set_title(&format!("{name} {}x{}", w.w, w.h));
+    };
+    show(&mut w);
+    let mut deaf = false;
+    loop {
+        match w.event(FOREVER) {
+            Some(Event::Close) => return 0,
+            Some(Event::Resize { w: width, h }) if !deaf => {
+                w.resize(width, h);
+                show(&mut w);
+            }
+            // Never answer `Resize` again.
+            Some(Event::Key { ch: Some('d'), .. }) => {
+                deaf = true;
+                w.set_title(&format!("{name} is deaf"));
+            }
+            Some(Event::Key { ch: Some('h'), .. }) => {
+                w.set_pointer(gui::shape::HAND);
+                w.set_title(&format!("{name} has a hand"));
+            }
+            // Do not look at events for a while, then count the sizes.
+            Some(Event::Key { ch: Some('z'), .. }) => {
+                w.set_title(&format!("{name} sleeps"));
+                sleep_ms(3000);
+                let mut seen = Vec::new();
+                while let Some(e) = w.event(300) {
+                    if let Event::Resize { w: width, h } = e {
+                        seen.push((width, h));
+                        w.resize(width, h);
+                        w.present();
+                    }
+                }
+                w.set_title(&format!("{name} saw {} {:?}", seen.len(), seen.last().unwrap()));
+            }
             _ => {}
         }
     }
@@ -761,6 +899,171 @@ fn files(dir: &str) {
     unlink(file).unwrap();
     unlink(sub).unwrap();
     assert_eq!(unlink(sub), Err(Errno::NotFound));
+}
+
+fn moving() {
+    let has = |path: &str, want: &[u8]| {
+        let fd = open(path, O_READ).unwrap();
+        let mut buf = [0; 16];
+        let n = read(fd, &mut buf).unwrap();
+        close(fd).unwrap();
+        assert_eq!(&buf[..n], want, "{path}");
+    };
+    macro_rules! check {
+        ($dir:literal) => {{
+            let (a, b, sub, deep) = (concat!($dir, "/a"), concat!($dir, "/b"), concat!($dir, "/sub"), concat!($dir, "/sub/deep"));
+            let inside = concat!($dir, "/sub/deep/b");
+            for left_over in [a, b, inside, deep, concat!($dir, "/moved/b"), concat!($dir, "/moved"), sub] {
+                let _ = unlink(left_over);
+            }
+            write_file(a, b"new").unwrap();
+            write_file(b, b"old contents").unwrap();
+            let free = disk_info(b).unwrap().free;
+            rename(a, a).unwrap();
+            rename(a, b).unwrap();
+            has(b, b"new");
+            assert_eq!(open(a, O_READ), Err(Errno::NotFound));
+            assert!(disk_info(b).unwrap().free > free, "the replaced file still takes space");
+
+            mkdir(sub).unwrap();
+            mkdir(deep).unwrap();
+            rename(b, inside).unwrap();
+            assert_eq!(rename(sub, concat!($dir, "/sub/deep/sub")), Err(Errno::Invalid));
+            assert_eq!(rename(sub, concat!($dir, "/sub/../sub/x")), Err(Errno::Invalid));
+            assert_eq!(rename(inside, sub), Err(Errno::Exists));
+            assert_eq!(rename(b, a), Err(Errno::NotFound));
+            assert_eq!(rename(inside, concat!($dir, "/no/b")), Err(Errno::NotFound));
+            rename(deep, concat!($dir, "/moved")).unwrap();
+            has(concat!($dir, "/moved/b"), b"new");
+
+            let info = file_info(concat!($dir, "/moved/b")).unwrap();
+            assert_eq!((info.size, info.is_dir), (3, 0));
+            assert_eq!(file_info(sub).unwrap().is_dir, 1);
+            assert_eq!(file_info(a).err(), Some(Errno::NotFound));
+            let space = disk_info(sub).unwrap();
+            assert!(space.free > 0 && space.free < space.total);
+            unlink(concat!($dir, "/moved/b")).unwrap();
+            unlink(concat!($dir, "/moved")).unwrap();
+            unlink(sub).unwrap();
+        }};
+    }
+    check!("/tmp");
+    check!("/disk");
+
+    // Where it cannot work
+    write_file("/tmp/a", b"x").unwrap();
+    write_file("/disk/a", b"y").unwrap();
+    assert_eq!(rename("/tmp/a", "/disk/a"), Err(Errno::OtherFileSystem));
+    assert_eq!(rename("/disk/a", "/tmp/b"), Err(Errno::OtherFileSystem));
+    assert_eq!(rename("/dev/null", "/dev/nothing"), Err(Errno::Denied));
+    for root in ["/", "/disk", "/dev"] {
+        assert_eq!(rename(root, "/elsewhere"), Err(Errno::Busy));
+        assert_eq!(rename("/tmp/a", root), Err(Errno::Busy));
+    }
+    assert_eq!(rename("tmp/a", "/tmp/b"), Err(Errno::Invalid));
+    assert_eq!(disk_info("/dev").err(), Some(Errno::Denied));
+    // An open file cannot be replaced on a disk, but it can be moved.
+    write_file("/disk/b", b"z").unwrap();
+    let fd = open("/disk/b", O_READ).unwrap();
+    assert_eq!(rename("/disk/a", "/disk/b"), Err(Errno::Busy));
+    rename("/disk/b", "/disk/c").unwrap();
+    let mut buf = [0; 4];
+    assert_eq!(read(fd, &mut buf), Ok(1));
+    close(fd).unwrap();
+
+    // Times agree with the clock. Whether the date is right, tests/features/files.py checks.
+    let clock = read_text("/dev/clock").unwrap();
+    let number = |at: usize| clock[at..at + 2].parse::<u64>().unwrap();
+    let now = (number(11) * 60 + number(14)) * 60 + number(17);
+    let age = (now + 86400 - file_info("/disk/c").unwrap().modified % 86400) % 86400;
+    assert!(age < 10, "{age} seconds old at {clock}");
+    for path in ["/tmp/a", "/disk/a", "/disk/c"] {
+        unlink(path).unwrap();
+    }
+
+    // Beyond what one list of blocks can hold, with a hole before
+    let fd = open("/disk/large", O_READ | O_WRITE | O_CREATE).unwrap();
+    for at in [5 << 20, (1 << 30) + 1, u32::MAX as u64 - 4] {
+        seek(fd, at).unwrap();
+        write_all(fd, b"far").unwrap();
+        seek(fd, at).unwrap();
+        assert_eq!(read(fd, &mut buf).map(|n| n >= 3), Ok(true));
+        assert_eq!(&buf[..3], b"far");
+    }
+    seek(fd, u32::MAX as u64).unwrap();
+    assert_eq!(write(fd, b"x"), Err(Errno::TooBig));
+    close(fd).unwrap();
+    unlink("/disk/large").unwrap();
+}
+
+/// For tests/features/files.py, which cuts the power while this runs. First
+/// checks what the last run left: a file that was saved over and over is
+/// complete and at least as new as `saved`, the last one that was reported; and
+/// after deleting everything, no space is missing.
+fn power(saved: u64) -> i64 {
+    const ALL: [&str; 6] =
+        ["/disk/power/new", "/disk/power/dir/big", "/disk/power/big", "/disk/power/dir", "/disk/power/save", "/disk/power"];
+    let mut buf = [0; 60_000];
+    // Contents and length depend on the round.
+    let fill = |buf: &mut [u8], n: u64| -> usize {
+        let len = 8 + (n * 7919 % 59_000) as usize;
+        buf[..8].copy_from_slice(&n.to_le_bytes());
+        (8..len).for_each(|i| buf[i] = pattern(i + n as usize));
+        len
+    };
+    let mut last = 0;
+    if let Ok(fd) = open("/disk/power/save", O_READ) {
+        let size = file_info("/disk/power/save").unwrap().size as usize;
+        let mut done = 0;
+        while done < size {
+            done += read(fd, &mut buf[done..size]).unwrap();
+        }
+        close(fd).unwrap();
+        last = u64::from_le_bytes(buf[..8].try_into().unwrap());
+        let mut want = [0; 60_000];
+        let len = fill(&mut want, last);
+        assert!(buf[..size] == want[..len], "round {last} is damaged");
+    }
+    assert!(last >= saved, "round {saved} was saved, but found {last}");
+    for path in ALL {
+        match unlink(path) {
+            Ok(()) | Err(Errno::NotFound) => {}
+            Err(e) => panic!("{path}: {e:?}"),
+        }
+    }
+    // The first run notes how much is free.
+    let _ = open("/disk/free", O_WRITE | O_CREATE).map(close);
+    let mut noted = [0; 8];
+    let fd = open("/disk/free", O_READ | O_WRITE).unwrap();
+    if read(fd, &mut noted).unwrap() == 0 {
+        write_all(fd, &[0; 8]).unwrap(); // takes space itself
+        noted = disk_info("/disk").unwrap().free.to_le_bytes();
+        seek(fd, 0).unwrap();
+        write_all(fd, &noted).unwrap();
+    }
+    close(fd).unwrap();
+    assert_eq!(disk_info("/disk").unwrap().free, u64::from_le_bytes(noted), "space was lost");
+    println!("intact after round {last}");
+
+    mkdir("/disk/power").unwrap();
+    for n in last + 1.. {
+        let len = fill(&mut buf, n);
+        write_file("/disk/power/new", &buf[..len]).unwrap();
+        rename("/disk/power/new", "/disk/power/save").unwrap();
+        println!("saved {n}.");
+        mkdir("/disk/power/dir").unwrap();
+        for _ in 0..3 {
+            let fd = open("/disk/power/big", O_WRITE | O_CREATE).unwrap();
+            seek(fd, n % 5 * 1_500_000).unwrap();
+            write_all(fd, &buf).unwrap();
+            close(fd).unwrap();
+        }
+        rename("/disk/power/big", "/disk/power/dir/big").unwrap();
+        close(open("/disk/power/dir/big", O_WRITE | O_TRUNC).unwrap()).unwrap();
+        unlink("/disk/power/dir/big").unwrap();
+        unlink("/disk/power/dir").unwrap();
+    }
+    0
 }
 
 fn full_disk() {

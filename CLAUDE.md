@@ -15,7 +15,7 @@ English; `apps/` is in Portuguese.
   side by side. It ends with `all boots passed`. Run it before saying that a
   change works. Details are in `build/test-<part>.log`.
 - Faster, while working:
-  - library tests: `cargo test --lib --tests -p seiva -p package --target <host>`.
+  - library tests: `cargo test --lib --tests -p seiva -p package -p cfs --target <host>`.
     Without `--target`, tests fail to build. `rustc -vV` shows the host.
   - only the desktop or the installer: `./run.sh _desktop`, `./run.sh _install`
     (after `./app.sh package tarefas`). One of `tests/features/`:

@@ -1,6 +1,6 @@
 //! Memory that several processes can map. Also how a program gets at the
-//! screen. Lives as long as a descriptor or a mapping refers to it.
-use super::{frame, PAGE};
+//! screen, and a driver at its device. Lives as long as a descriptor or a mapping refers to it.
+use super::{frame, page_down, page_up, paging, PAGE};
 use crate::display::{self, Framebuffer};
 use abi::{Errno, MAX_SHARED};
 use alloc::{sync::Arc, vec::Vec};
@@ -12,6 +12,8 @@ static USED: AtomicUsize = AtomicUsize::new(0);
 pub enum SharedMemory {
     Ram(Vec<u64>),
     Display(Framebuffer),
+    /// Registers of a device
+    Device { phys: u64, pages: usize },
 }
 
 impl SharedMemory {
@@ -39,20 +41,36 @@ impl SharedMemory {
     pub fn display() -> Result<Arc<Self>, Errno> {
         Ok(Arc::new(Self::Display(display::claim()?)))
     }
+    /// The pages that contain `size` bytes at `phys`. The caller has made sure
+    /// that they belong to a device.
+    pub fn device(phys: u64, size: u64) -> Arc<Self> {
+        let start = page_down(phys);
+        Arc::new(Self::Device { phys: start, pages: ((page_up(phys + size) - start) / PAGE) as usize })
+    }
     pub fn pages(&self) -> usize {
         match self {
             Self::Ram(f) => f.len(),
             Self::Display(fb) => fb.pages(),
+            Self::Device { pages, .. } => *pages,
         }
     }
     pub fn page(&self, i: usize) -> u64 {
         match self {
             Self::Ram(f) => f[i],
             Self::Display(fb) => fb.phys + i as u64 * PAGE,
+            Self::Device { phys, .. } => phys + i as u64 * PAGE,
         }
     }
-    pub fn is_display(&self) -> bool {
-        matches!(self, Self::Display(_))
+    pub fn is_ram(&self) -> bool {
+        matches!(self, Self::Ram(_))
+    }
+    /// For its page-table entries, besides the usual ones
+    pub fn page_flags(&self) -> u64 {
+        match self {
+            Self::Ram(_) => 0,
+            Self::Display(_) => paging::WRITE_COMBINING,
+            Self::Device { .. } => paging::UNCACHED,
+        }
     }
 }
 
@@ -64,6 +82,7 @@ impl Drop for SharedMemory {
                 USED.fetch_sub(frames.len(), Relaxed);
             }
             Self::Display(_) => display::release(),
+            Self::Device { .. } => {}
         }
     }
 }

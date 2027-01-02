@@ -1,4 +1,4 @@
-ENTRY(_start)
+ENTRY(start_uefi)
 KERNEL_BASE = 0xFFFFFFFF80000000;
 
 /* Loaded at 1 MiB physical. Only .boot runs at its physical address; the rest

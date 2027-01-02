@@ -3,59 +3,61 @@
 use crate::display::Framebuffer;
 use crate::mm::{phys_to_ptr, MAX_PHYS};
 use abi::DisplayInfo;
+use boot::{Handoff, Module, Text, MAX_MODULES, MAX_REGIONS};
 
-pub const MAX_MODULES: usize = 64;
-const MAX_REGIONS: usize = 32;
-
-#[derive(Clone, Copy)]
-pub struct Text {
-    len: usize,
-    bytes: [u8; 128],
-}
-impl Text {
-    const EMPTY: Self = Self { len: 0, bytes: [0; 128] };
-    /// A NUL-terminated string, cut to what fits.
-    unsafe fn read(phys: u64) -> Self {
-        let mut t = Self::EMPTY;
-        while t.len < t.bytes.len() {
-            let b = *phys_to_ptr::<u8>(phys + t.len as u64);
-            if b == 0 {
-                break;
-            }
-            t.bytes[t.len] = b;
-            t.len += 1;
+/// A NUL-terminated string, cut to what fits.
+unsafe fn read_text(phys: u64) -> Text {
+    let (mut t, mut at) = (Text::EMPTY, phys);
+    loop {
+        let b = *phys_to_ptr::<u8>(at);
+        if b == 0 || !t.push(b) {
+            return t;
         }
-        t
-    }
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+        at += 1;
     }
 }
 
 pub struct BootInfo {
     pub command_line: Text,
-    /// (start, end, name)
-    pub modules: [(u64, u64, Text); MAX_MODULES],
+    pub modules: [Module; MAX_MODULES],
     pub module_count: usize,
-    /// Usable RAM as (start, end)
-    pub ram: [(u64, u64); MAX_REGIONS],
+    /// Usable RAM as [start, end]
+    pub ram: [[u64; 2]; MAX_REGIONS],
     pub ram_count: usize,
     pub screen: Option<Framebuffer>,
+    /// Physical address of the ACPI root pointer. Multiboot does not tell.
+    pub rsdp: Option<u64>,
+}
+
+/// From our own UEFI loader
+pub unsafe fn from_loader(info: u64) -> BootInfo {
+    let h = &*phys_to_ptr::<Handoff>(info);
+    let size = DisplayInfo { width: h.width, height: h.height, stride: h.stride, _pad: 0 };
+    BootInfo {
+        command_line: h.command_line,
+        modules: h.modules,
+        module_count: h.module_count as usize,
+        ram: h.ram,
+        ram_count: h.ram_count as usize,
+        screen: (h.width != 0).then_some(Framebuffer { phys: h.screen, info: size }),
+        rsdp: (h.rsdp != 0).then_some(h.rsdp),
+    }
 }
 
 pub unsafe fn parse(info: u64) -> BootInfo {
     let word = |at: u64| *phys_to_ptr::<u32>(info + at) as u64;
     let mut b = BootInfo {
         command_line: Text::EMPTY,
-        modules: [(0, 0, Text::EMPTY); MAX_MODULES],
+        modules: [Module::EMPTY; MAX_MODULES],
         module_count: 0,
-        ram: [(0, 0); MAX_REGIONS],
+        ram: [[0; 2]; MAX_REGIONS],
         ram_count: 0,
         screen: None,
+        rsdp: None,
     };
     let flags = word(0);
     if flags & (1 << 2) != 0 {
-        b.command_line = Text::read(word(16));
+        b.command_line = read_text(word(16));
     }
     if flags & (1 << 3) != 0 {
         b.module_count = (word(20) as usize).min(MAX_MODULES);
@@ -63,9 +65,9 @@ pub unsafe fn parse(info: u64) -> BootInfo {
             let e = phys_to_ptr::<u32>(word(24) + i as u64 * 16);
             let name = match *e.add(2) {
                 0 => Text::EMPTY,
-                p => Text::read(p as u64),
+                p => read_text(p as u64),
             };
-            *m = (*e as u64, *e.add(1) as u64, name);
+            *m = Module { start: *e as u64, end: *e.add(1) as u64, name };
         }
     }
     if flags & (1 << 12) != 0 {
@@ -87,7 +89,7 @@ pub unsafe fn parse(info: u64) -> BootInfo {
         let start = phys_to_ptr::<u64>(at + 4).read_unaligned();
         let len = phys_to_ptr::<u64>(at + 12).read_unaligned();
         if *e.add(5) == 1 && start < MAX_PHYS {
-            b.ram[b.ram_count] = (start, start.saturating_add(len).min(MAX_PHYS));
+            b.ram[b.ram_count] = [start, start.saturating_add(len).min(MAX_PHYS)];
             b.ram_count += 1;
         }
         at += *e as u64 + 4;

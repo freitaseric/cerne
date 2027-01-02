@@ -3,6 +3,8 @@
 # ./run.sh shell  build and start a shell on this terminal (Ctrl-A X quits)
 # ./run.sh test   build, boot several times in the emulator, check the results
 # ./run.sh test <name>   only tests/features/<name>.py
+# ./run.sh uefi   like a real PC: started by UEFI firmware, from a disk image
+#                 (build/disk-boot.img). OVMF=<file> if the firmware is not found
 # ./run.sh iso    build a bootable image, build/cerne.iso (needs grub, xorriso).
 #                 On macOS, set GRUB_MKRESCUE to a grub-mkrescue for i386-pc
 # ./run.sh cd <file.iso>   start the desktop with this disc in the CD drive
@@ -19,42 +21,63 @@ PROGRAMS=$(for p in user/src/bin/* system/*; do basename "$p" .rs; done)
 KEYMAP=${KEYMAP:-br}
 mkdir -p build
 
-new_disk() { # the marker asks the kernel to format it; see kernel/src/fs/cfs.rs
+new_disk() { # the marker asks the kernel to format it; see cfs/src/lib.rs
     dd if=/dev/zero of="$1" bs=1048576 count=16 2> /dev/null
     printf CERNEFMT | dd of="$1" conv=notrunc 2> /dev/null
 }
 limit() { # seconds, command. macOS has no `timeout`; there, do without
     if command -v timeout > /dev/null; then timeout "$@"; else shift; "$@"; fi
 }
+host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
 modules=$(for p in $PROGRAMS; do printf '%s,' "$BIN/$p"; done)
-qemu() { # disk, kernel command line, extra options
-    local disk=$1 options=$2; shift 2
+machine() { # disk, options for QEMU
+    local disk=$1; shift
     ${EXEC:-} qemu-system-x86_64 -m 256M -cpu max -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 -rtc base=localtime \
-        -drive "file=$disk,format=raw,if=ide" \
-        -kernel $BIN/kernel -initrd "${modules%,}" -append "exit=qemu keymap=$KEYMAP $options" "$@"
+        -drive "file=$disk,format=raw,if=ide" "$@"
 }
-run() { # like qemu, with the disk that is kept; status 33 is a regular end
+qemu() { # disk, kernel command line, extra options
+    local disk=$1 options=$2; shift 2
+    machine "$disk" -kernel $BIN/kernel -initrd "${modules%,}" -append "exit=qemu keymap=$KEYMAP $options" "$@"
+}
+uefi() { # the same, but the firmware starts our loader from a disk of its own
+    local disk=$1 options=$2 image=${1%.img}-boot.img firmware=${OVMF:-} f; shift 2
+    for f in "$(dirname "$(command -v qemu-system-x86_64)")/../share/qemu/edk2-x86_64-code.fd" \
+        /usr/share/OVMF/OVMF_CODE{_4M,}.fd /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2/x64/OVMF_CODE{.4m,}.fd; do
+        [ -n "$firmware" ] || [ ! -f "$f" ] || firmware=$f
+    done
+    [ -n "$firmware" ] || { echo "No UEFI firmware for QEMU found (OVMF). Set OVMF=<file>."; exit 2; }
+    ${CARGO:-cargo} build -q --release -p boot --bin bootx64 --target x86_64-unknown-uefi
+    ${CARGO:-cargo} run -q --release -p image --target "$(host)" -- "$image" \
+        target/x86_64-unknown-uefi/release/bootx64.efi $BIN/kernel "exit=qemu keymap=$KEYMAP $options" \
+        $(for p in $PROGRAMS; do echo "$BIN/$p"; done)
+    machine "$disk" -drive "if=pflash,format=raw,readonly=on,file=$firmware" \
+        -drive "file=$image,format=raw,if=virtio,readonly=on" "$@"
+}
+run() { # qemu or uefi with the disk that is kept; status 33 is a regular end
+    local start=$1; shift
     [ -f build/disk.img ] || new_disk build/disk.img
     local code=0
-    qemu build/disk.img "$@" || code=$?
+    $start build/disk.img "$@" || code=$?
     [ $code = 33 ] || exit $code
 }
 
 case "${1:-}" in
 "")
-    run "" -serial stdio ;;
+    run qemu "" -serial stdio ;;
+uefi)
+    run uefi "" -serial stdio ;;
 cd)
     [ -f "${2:-}" ] || { echo "usage: ./run.sh cd <file.iso>"; exit 2; }
-    run "" -serial stdio -cdrom "$2" ;;
+    run qemu "" -serial stdio -cdrom "$2" ;;
 shell)
-    run "init=/bin/sh" -serial mon:stdio -display none ;;
+    run qemu "init=/bin/sh" -serial mon:stdio -display none ;;
 test)
     if [ -n "${2:-}" ]; then
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p package -p seiva -p tarefas --target "$(${RUSTC:-rustc} -vV | sed -n 's/^host: //p')"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         ./app.sh package tarefas
@@ -90,8 +113,8 @@ _desktop)
     KEYMAP=br; python3 tests/desktop.py ;;
 _install)
     KEYMAP=br; python3 tests/install.py ;;
-_qemu) # for tests/desktop.py
-    shift; EXEC=exec; qemu "$@" ;;
+_qemu | _uefi) # for tests/qemu.py
+    start=${1#_}; shift; EXEC=exec; $start "$@" ;;
 iso)
     rm -rf build/iso
     mkdir -p build/iso/boot/grub
@@ -109,5 +132,5 @@ iso)
     } > build/iso/boot/grub/grub.cfg
     ${GRUB_MKRESCUE:-grub-mkrescue} -o build/cerne.iso build/iso ;;
 *)
-    sed -n '2,12p' "$0"; exit 2 ;;
+    sed -n '2,14p' "$0"; exit 2 ;;
 esac

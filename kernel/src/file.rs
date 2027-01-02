@@ -21,7 +21,7 @@ impl Handle {
     pub fn is_ready(&self) -> bool {
         match self {
             Handle::File(f) => f.node.is_ready(),
-            Handle::Server(s) => s.0.has_request(),
+            Handle::Server(s) => s.0.has_work(),
             Handle::Client(c) => !c.is_open(),
             Handle::Memory(_) => true,
         }
