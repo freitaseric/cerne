@@ -1,6 +1,7 @@
 //! The kernel's part of the keyboard and mouse driver. The process
 //! user/src/bin/ps2.rs handles the controller.
 use super::{input, service, DeviceId, DeviceInfo, Driver, Probe};
+use crate::arch::inb;
 use abi::Errno;
 use alloc::vec;
 
@@ -18,6 +19,9 @@ impl Driver for Ps2Driver {
     fn probe(&self, _: &DeviceInfo, ctx: &mut Probe) -> Result<(), Errno> {
         for p in PORTS {
             ctx.claim_ports(p..p + 1)?;
+        }
+        if unsafe { inb(PORTS[1]) } == 0xFF {
+            return Err(Errno::NotFound); // nothing there: the computer has only USB
         }
         let grants = service::Grants {
             ports: PORTS.map(|p| p..p + 1).to_vec(),
