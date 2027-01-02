@@ -150,7 +150,7 @@ try:
     m.type("no ")
     m.key("ctrl", "s")
     close()
-    m.press("Apps")
+    m.press("Applications")
     m.start("Tarefas")
     m.key("alt", "f4")
     m.top("Terminal")
@@ -158,8 +158,6 @@ try:
     check(opened(LATER) == "Install Tarefas", "and can be updated")
     install()
     expect(AGAIN, "Another publisher", "from then on, its key counts")
-    m.press("Apps")
-    m.start("Installer")
     m.close_all()
     m.shut_down()
 finally:
