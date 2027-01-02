@@ -73,6 +73,7 @@ const PACKET: u8 = 0xA0;
 const READ: u8 = 0x25;
 const WRITE: u8 = 0x35;
 const FLUSH: u8 = 0xEA;
+const STANDBY: u8 = 0xE0;
 
 const PAGE: usize = 4096;
 /// Where things are in the DMA memory: the data, then a page for each port, with
@@ -333,5 +334,14 @@ impl Disks for Controller {
     fn flush(&mut self, unit: usize) -> Result<()> {
         self.disk(unit)?;
         self.run(unit, details(FLUSH, 0, 0), None, 0, false)
+    }
+    fn stop(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        for unit in 0..self.drives.len() {
+            if self.disk(unit).is_ok() {
+                result = result.and(self.flush(unit)).and(self.run(unit, details(STANDBY, 0, 0), None, 0, false));
+            }
+        }
+        result
     }
 }

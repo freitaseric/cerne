@@ -172,6 +172,9 @@ pub trait Disks {
     fn write(&mut self, unit: usize, sector: u64, data: &[u8]) -> Result<()>;
     /// Return once all earlier writes would survive a power cut.
     fn flush(&mut self, unit: usize) -> Result<()>;
+    /// Flush all units and stop the controller, because the computer is about to
+    /// be turned off. May be repeated.
+    fn stop(&mut self) -> Result<()>;
 }
 
 /// Answer the requests of `abi::block`, one at a time.
@@ -204,6 +207,7 @@ pub fn serve_disks(device: &Device, mut disks: impl Disks) -> ! {
                 answer(token, result, &[])
             }
             block::FLUSH => answer(token, disks.flush(unit).map(|_| [0; 3]), &[]),
+            block::STOP => answer(token, disks.stop().map(|_| [0; 3]), &[]),
             _ => answer(token, Err(Errno::Invalid), &[]),
         };
     }

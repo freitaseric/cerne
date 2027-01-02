@@ -119,6 +119,15 @@ numbered!(Sys: u64 {
     /// medium, and not for that medium or a removable disk: `Denied`. `NoSpace`
     /// if the disk is too small, `Busy` while another installation is running.
     InstallDisk = 38,
+    /// (a `Power`): end all programs, then turn the computer off or restart it.
+    /// Returns at once, but the caller is ended, too, so save everything before.
+    /// Only for programs of the system, others get `Denied`.
+    Power = 39,
+});
+
+numbered!(Power: u64 {
+    Off = 1,
+    Restart = 2,
 });
 
 numbered!(Errno: i64 {

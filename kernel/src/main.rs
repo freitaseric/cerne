@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod acpi;
 mod arch;
 mod display;
 mod drivers;
@@ -14,6 +15,7 @@ mod ipc;
 mod mm;
 mod multiboot;
 mod pipe;
+mod power;
 mod process;
 mod sched;
 mod sync;
@@ -47,9 +49,6 @@ extern "C" fn kernel_main(magic: u32, info: u32) -> ! {
     arch::interrupts::init();
     init_memory(&boot);
     arch::enable_write_combining();
-    if let Some(rsdp) = boot.rsdp {
-        log!("ACPI: root pointer at {rsdp:#x}");
-    }
     let (smep, smap) = arch::enable_user_page_protection();
     log!("cpu: SMEP {smep}, SMAP {smap}");
 
@@ -89,6 +88,7 @@ extern "C" fn start_system(boot: u64) -> ! {
 
     let test = options.split(' ').any(|o| o == "selftest");
 
+    acpi::init(boot.rsdp);
     install::init(&boot);
     // Programs first: some of them are drivers.
     mount_memory(&boot).expect("mounting file systems");
@@ -109,6 +109,7 @@ extern "C" fn start_system(boot: u64) -> ! {
     let files = vec![console(O_READ), console(O_WRITE), console(O_WRITE)];
     log!("starting {program}");
     let init = process::spawn(program, b"", files).unwrap_or_else(|e| panic!("cannot start {program}: {e:?}"));
+    power::set_init(init);
 
     let code = loop {
         if let Ok((pid, code)) = sched::wait(None) {
@@ -117,12 +118,8 @@ extern "C" fn start_system(boot: u64) -> ! {
             }
         }
     };
-    log!("{program} exited with code {code}; system stopped");
-    if option("exit") == Some("qemu") {
-        // QEMU's debug device ends the emulator with status 2 * value + 1.
-        unsafe { arch::outb(0xF4, if code == 0 { 0x10 } else { 0x11 }) };
-    }
-    arch::halt_forever()
+    log!("{program} exited with code {code}");
+    power::end(code, option("exit") == Some("qemu"))
 }
 
 static OPTIONS: SpinLock<String> = SpinLock::new(String::new());

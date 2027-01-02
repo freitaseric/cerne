@@ -313,13 +313,14 @@ try:
         m.type(disk + "\t\t\t ")
         m.top("Cerne is installed", 60)
         check_installed(path, MEDIUM)
-        m.type("\t ")
-        m.until(lambda: m.windows() == [], "closing the wizard")
         if disk != first:
+            m.type("\t ")
+            m.until(lambda: m.windows() == [], "closing the wizard")
             open_wizard()
             m.type("\t\t ")
             m.top("Choose a disk")
-    quit()
+    m.type("\t\t ")  # Restart, which ends QEMU here
+    assert m.end(60) == 0, "restarting"
     assert contents(MEDIUM) == before[MEDIUM] and contents(SMALL) == before[SMALL]
     print("ok  installed on a used disk and on an empty one")
 
@@ -327,8 +328,8 @@ try:
     m = Machine(FIRST, None, "-nic", "none")
     m.wait_for("disk0 mounted on /disk", 120)
     m.start("Terminal")
-    m.type("write /disk/a.txt instalado\n")
-    m.close_all()
+    m.type("write /disk/a.txt instalado\nexit\n")
+    m.until(lambda: m.windows() == [], "the shell has written the file and ends", 60)
     open_wizard("Cerne cannot be installed now")
     m.close_all()
     m.shut_down()

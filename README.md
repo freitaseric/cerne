@@ -252,7 +252,10 @@ has the drawing functions. `calculator.rs` is a good first example.
   bring one yet.
 - Menu bar: the active program's menus, which it sends with `Window::set_menus`,
   after one that every program has. Ctrl+F2 opens the menus for the keyboard:
-  arrows, Enter, Esc. To shut down, open the Cerne menu.
+  arrows, Enter, Esc.
+- To shut down or restart, open the Cerne menu. All windows are asked to close
+  first, so programs can ask about unsaved work. Whoever does not want to wait for
+  them chooses the same once more.
 - Files: Enter opens, Backspace goes up, Del deletes.
 
 ## Drivers
@@ -279,6 +282,22 @@ faster, but a panic there stops the system.
 What isolation costs: in the emulator, disk writes take two to three times as
 long as with the same driver inside the kernel.
 
+## Turning off
+
+The system ends with `init`, or when a program of the system asks for it with the
+call `Power`; `power.rs` has what follows. All programs are ended. Files are on the
+disk by then, since every change is before its call returns. Then each disk driver
+gets one request, `block::STOP`, to empty the disk's own cache and to stop the
+controller, and all drivers end for good. Every step has a time limit.
+
+What turns the computer off is in the firmware's tables. `acpi/` reads them, and
+trusts nothing in them. It does not run the code that they contain, so a computer
+that needs this for turning off stays on, and the screen says that it can be turned
+off by hand. Restarting has several other ways if the tables name none.
+
+With `exit=qemu` among the kernel's options, as in the tests, turning off ends QEMU
+with a status that tells whether `init` was successful.
+
 ## Network
 
 `net/` has the protocols: ARP, IPv4, ICMP echo, UDP, TCP, DHCP and DNS. It knows
@@ -303,7 +322,9 @@ numbers and the like are only as hard to guess as the exact time of the start.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI. Disks need sectors of 512 bytes.
+- 4 GiB of RAM at most. Disks need sectors of 512 bytes.
+- Of ACPI, only turning off and restarting. No sleep, battery or orderly end when
+  somebody presses the power button.
 - Sound plays only through cards of the kind Intel HD Audio, on loudspeakers,
   headphones or the line output. No recording, and nothing over HDMI or USB.
 - Only a few of Intel's wired network cards work. Those built into most recent

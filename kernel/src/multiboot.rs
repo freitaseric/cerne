@@ -25,7 +25,8 @@ pub struct BootInfo {
     pub ram: [[u64; 2]; MAX_REGIONS],
     pub ram_count: usize,
     pub screen: Option<Framebuffer>,
-    /// Physical address of the ACPI root pointer. Multiboot does not tell.
+    /// Physical address of the ACPI root pointer. Multiboot does not tell;
+    /// `acpi` searches for it then.
     pub rsdp: Option<u64>,
     pub by_uefi: bool,
     /// What our own loader tells; see `Handoff`.

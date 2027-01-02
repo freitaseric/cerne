@@ -32,15 +32,17 @@ limit() { # seconds, command. macOS has no `timeout`; there, do without
 }
 host() { ${RUSTC:-rustc} -vV | sed -n 's/^host: //p'; }
 modules=$(for p in $PROGRAMS; do printf '%s,' "$BIN/$p"; done)
-machine() { # disk, options for QEMU. DRIVE=if=none,id=disk leaves it to a -device
+# DRIVE=if=none,id=disk leaves it to a -device. Restarting ends QEMU, unless
+# REBOOT=reset. Turning off does so with status 33 or, if EXIT is empty, as on a PC.
+machine() { # disk, options for QEMU
     local disk=$1; shift
-    ${EXEC:-} qemu-system-x86_64 -m 256M -cpu max -no-reboot \
+    ${EXEC:-} qemu-system-x86_64 -m 256M -cpu max -action "reboot=${REBOOT:-shutdown}" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 -rtc base=localtime \
         -drive "file=$disk,format=raw,${DRIVE:-if=ide}" "$@"
 }
 qemu() { # disk, kernel command line, extra options
     local disk=$1 options=$2; shift 2
-    machine "$disk" -kernel $BIN/kernel -initrd "${modules%,}" -append "exit=qemu keymap=$KEYMAP $options" "$@"
+    machine "$disk" -kernel $BIN/kernel -initrd "${modules%,}" -append "${EXIT-exit=qemu} keymap=$KEYMAP $options" "$@"
 }
 image() { # output, kernel command line: a disk that UEFI starts the system from
     ${CARGO:-cargo} build -q --release -p boot --bin bootx64 --target x86_64-unknown-uefi
@@ -59,14 +61,14 @@ firmware() { # disk, extra options: UEFI firmware starts what it finds on the di
 }
 uefi() { # like qemu, but the firmware starts our loader from a disk of its own
     local disk=$1 options=$2 image=${1%.img}-boot.img; shift 2
-    image "$image" "exit=qemu keymap=$KEYMAP $options"
+    image "$image" "${EXIT-exit=qemu} keymap=$KEYMAP $options"
     firmware "$disk" -drive "file=$image,format=raw,if=virtio,readonly=on" "$@"
 }
 run() { # qemu or uefi with the disk that is kept; status 33 is a regular end
     local start=$1; shift
     [ -f build/disk.img ] || new_disk build/disk.img
     local code=0
-    $start build/disk.img "$@" || code=$?
+    REBOOT=reset $start build/disk.img "$@" || code=$?
     [ $code = 33 ] || exit $code
 }
 
@@ -85,7 +87,7 @@ test)
         KEYMAP=br exec python3 "tests/features/$2.py"
     fi
     echo "--- library tests, on this computer"
-    ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p font -p netstack -p package -p picture -p seiva -p setup -p tarefas -p vitrine --target "$(host)"
+    ${CARGO:-cargo} test -q --lib --bins --tests -p acpi -p canvas -p cfs -p esp -p font -p netstack -p package -p picture -p seiva -p setup -p tarefas -p vitrine --target "$(host)"
     # The programs of drivers do not build here, only their libraries.
     ${CARGO:-cargo} test -q --lib -p usb -p audio --target "$(host)"
     jobs="_boots"
