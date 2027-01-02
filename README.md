@@ -116,20 +116,30 @@ fn content(ui: &mut Ui) {
 | a loop with `delay` | `ui.every(ms, \|\| ...)` |
 
 The same source runs on Cerne, Linux, Windows and macOS. There is no Android,
-iOS or web support. Text is set in JetBrains Mono, smoothed, in
-multiples of one size. On macOS the window is drawn at twice the density;
+iOS or web support. On macOS the window is drawn at twice the density;
 `SEIVA_SCALE` overrides that. `apps/tarefas` is a complete example with saved data and a
 test; `apps/vitrine` shows everything below.
 
 **Components**, besides those above: buttons (`tonal_button`, `text_button`,
 `fab`), `chip`, `switch`, `radio`, `slider`, `progress`, `spinner`, `card`,
-`grid`, `list_item`, `top_bar`, `tabs`, `nav_bar`, `dialog`, `snackbar`, `image`.
+`grid`, `list_item`, `top_bar`, `tabs`, `nav_bar`, `dialog`, `snackbar`, `image`,
+`icon`, `symbol`.
 `ask` is a dialog with answers to choose from, `prompt` one that asks for a text.
 
 **Text.** Fields and text areas have selection, clipboard and undo by
 themselves. The application keeps what is in a `text_area` as a
 `State<Document>`, which can `find`, `select`, `insert` and `undo`; its `version`
 tells whether there is something to save. Lines are not wrapped.
+
+**Text styles.** `title`, `heading`, `text` and `caption`, or
+`Modifier::style(style::STRONG)` for others, also of a field. Letters have
+different widths; `mono()` makes them all equal, for code. `one_line()` cuts what
+is too long and ends it with "…". `style::BODY.width("text")` measures.
+
+**Pictures.** `Image::from_png` reads a PNG file, and `seiva::picture` writes
+one. Color profiles and gamma are ignored. `ui.icon` has the icons of the
+system's programs, `ui.symbol` small signs such as `Symbol::Search` in the color
+of text; `vitrine` shows all of them.
 
 **Menus and keys.** `ui.menu("File", |m| m.item("Save", "Ctrl+S", save))` declares a
 menu, and `ui.shortcut("F5", reload)` a key without one. For items such as Copy,
@@ -213,7 +223,9 @@ has the drawing functions. `calculator.rs` is a good first example.
   that was minimized. A dot marks those that are open. The right button offers to
   keep a program there, to open it once more and to quit it. Each process has its
   own icon. Applications, at the end, lists all programs. What is kept in the Dock
-  is remembered in `/disk/data/desktop/dock`.
+  is remembered in `/disk/data/desktop/dock`. If there is a PNG file
+  `icon.png` next to an installed program, that is its icon; packages cannot
+  bring one yet.
 - Menu bar: the active program's menus, which it sends with `Window::set_menus`,
   after one that every program has. Ctrl+F2 opens the menus for the keyboard:
   arrows, Enter, Esc. To shut down, open the Cerne menu.
@@ -231,7 +243,7 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `nvme` or `usb`. It gets the device's registers as memory,
+in `system/`, such as `nvme`, `usb` or `audio`. It gets the device's registers as memory,
 DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
 with an example. When such a driver ends, the kernel first cuts the device off
 from memory, and only then frees the pages it was using. But without an IOMMU, a
@@ -267,7 +279,9 @@ numbers and the like are only as hard to guess as the exact time of the start.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI or sound. Disks need sectors of 512 bytes.
+- 4 GiB of RAM at most. No ACPI. Disks need sectors of 512 bytes.
+- Sound plays only through cards of the kind Intel HD Audio, on loudspeakers,
+  headphones or the line output. No recording, and nothing over HDMI or USB.
 - Only a few of Intel's wired network cards work. Those built into most recent
   Intel PCs, such as the I219, are not among them. No Wi-Fi, IPv6 or encryption
   (TLS). Any program can use the network.
@@ -310,5 +324,7 @@ A disk is formatted only if it begins with the marker `CERNEFMT`, which
 The initial version was written with AI (Claude, by Anthropic) at the request of
 Eric Freitas Sampaio. Released under the [MIT license](LICENSE),
 except for the fonts in `font/`: Spleen by Frederic Cambus
-([BSD-2-Clause](font/LICENSE-spleen)) and, for Seiva, JetBrains Mono
-([OFL](font/LICENSE-jetbrains-mono)), made into bitmaps by `tools/font.py`.
+([BSD-2-Clause](font/LICENSE-spleen)) for the kernel's text, and Inter
+([OFL](font/LICENSE-inter)) and JetBrains Mono ([OFL](font/LICENSE-jetbrains-mono))
+for everything else. `tools/font.py` takes the outlines of the characters we
+need from the original files.

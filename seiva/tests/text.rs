@@ -67,17 +67,46 @@ fn the_mouse_selects() {
     w.double_click("um dois três"); // the middle of the field is after the text
     w.keys("Ctrl+C");
     assert_eq!(w.clipboard(), "três");
-    // The text begins at 18; a letter is 8 wide.
+    // The text begins at 18.
+    let after = |text| 18 + style::BODY.width(text) as i16;
     w.advance(1000);
-    w.send(Event::Down { x: 18 + 3 * 8, y: 24 });
-    w.send(Event::Drag { x: 18 + 7 * 8 + 1, y: 24 });
-    w.send(Event::Up { x: 18 + 7 * 8 + 1, y: 24 });
+    w.send(Event::Down { x: after("um "), y: 24 });
+    w.send(Event::Drag { x: after("um dois") + 1, y: 24 });
+    w.send(Event::Up { x: after("um dois") + 1, y: 24 });
     w.keys("Ctrl+X");
     assert_eq!((w.clipboard(), &*first(&w)), ("dois", "um  três"));
     w.send(Event::Hover { x: 30, y: 24 });
     assert_eq!(w.pointer(), shape::TEXT);
     w.send(Event::Hover { x: 290, y: 190 });
     assert_eq!(w.pointer(), shape::ARROW);
+}
+
+/// What a click hits is what has been drawn there, in every style.
+#[test]
+fn a_click_sets_the_cursor_where_it_is_drawn() {
+    const TEXT: &str = "Água, WAVE\til (fi)";
+    fn area(ui: &mut Ui, style: style::Style) {
+        let d = ui.remember(|| Document::new(TEXT));
+        ui.column(Modifier::new().fill(), |ui| {
+            ui.text_area(Modifier::new().fill_width().weight(1).style(style), d, "");
+            ui.text(d.with(|d| format!("{}", d.position().1)));
+        });
+    }
+    let all: [(style::Style, fn(&mut Ui)); 3] =
+        [(style::BODY, |ui| area(ui, style::BODY)), (style::TITLE, |ui| area(ui, style::TITLE)), (style::MONO, |ui| area(ui, style::MONO))];
+    for (style, content) in all {
+        let mut w = TestWindow::new(400, 200, content);
+        for (n, (i, _)) in TEXT.char_indices().enumerate() {
+            let x = 8 + style.width(&TEXT[..i]);
+            w.send(Event::Down { x: x as i16, y: 12 });
+            w.send(Event::Up { x: x as i16, y: 12 });
+            assert_eq!(status(&w), format!("{}", n + 1), "{style:?}");
+            // The line that shows the cursor is there, and not one beside it.
+            let row = &w.pixels()[400 * 8..][..400];
+            assert_eq!(row[x as usize - 1], theme::ACCENT, "{style:?} {n}");
+            w.advance(1000); // not a double click
+        }
+    }
 }
 
 #[test]

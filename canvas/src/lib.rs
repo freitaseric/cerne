@@ -2,8 +2,16 @@
 //! window, on Cerne and elsewhere.
 #![no_std]
 
+mod icon;
+mod raster;
+mod text;
+
+pub use font::Face;
+pub use icon::{Symbol, ICONS};
+pub use text::{Style, BODY, CAPTION, HEADING, MONO, STRONG, TITLE};
 pub use font::{HEIGHT as FONT_H, WIDTH as FONT_W};
 
+/// A cell of `glyph` and `MONO`. Lines of `BODY` are as high, too.
 pub const CW: i32 = FONT_W as i32;
 pub const CH: i32 = FONT_H as i32;
 
@@ -98,10 +106,9 @@ impl Rect {
     }
 }
 
-/// How wide `text` is when drawn at the font's own size. Each character adds to
-/// it, whatever its neighbors are.
+/// How wide `text` is when `Canvas::text` draws it
 pub fn text_width(text: &str) -> i32 {
-    text.chars().count() as i32 * CW
+    BODY.width(text)
 }
 
 /// The largest radius for `Canvas::rounded`, in pixels
@@ -191,64 +198,13 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+    /// One character of a grid, `CW` x `CH`
     pub fn glyph(&mut self, x: i32, y: i32, c: char, color: u32) {
-        if self.scale > 1 {
-            self.text_scaled(x, y, c.encode_utf8(&mut [0; 4]), color, 1);
-            return;
-        }
-        let clip = self.clip;
-        for (dy, bits) in font::glyph(c).iter().enumerate() {
-            for dx in 0..CW {
-                if bits >> (7 - dx) & 1 != 0 && clip.contains(x + dx, y + dy as i32) {
-                    self.pixels[((y + dy as i32) * self.w + x + dx) as usize] = color;
-                }
-            }
-        }
+        self.write(x, y, c.encode_utf8(&mut [0; 4]), &MONO, color);
     }
-    /// Text in a multiple of the font's size.
-    pub fn text_scaled(&mut self, mut x: i32, y: i32, text: &str, color: u32, scale: i32) -> i32 {
-        for c in text.chars() {
-            for (dy, bits) in font::glyph(c).iter().enumerate() {
-                for dx in (0..CW).filter(|dx| bits >> (7 - dx) & 1 != 0) {
-                    self.fill(rect(x + dx * scale, y + dy as i32 * scale, scale, scale), color);
-                }
-            }
-            x += CW * scale;
-        }
-        x
-    }
-    /// Like `text_scaled`, in the smooth font. Characters take the same room.
-    pub fn smooth_text(&mut self, mut x: i32, y: i32, text: &str, color: u32, size: i32) -> i32 {
-        // The largest drawing of the font that fits a whole number of times
-        let cell = size * self.scale;
-        let drawn = [4, 2, 1].into_iter().find(|d| cell % d == 0).unwrap_or(1);
-        let (width, times) = (CW * drawn, cell / drawn);
-        let clip = self.physical(self.clip);
-        for c in text.chars() {
-            let glyph = font::smooth(c, width as usize);
-            let (left, top) = (x * self.scale, y * self.scale);
-            let seen = rect(left, top, width * times, 2 * width * times).intersect(clip);
-            for py in seen.y..seen.y + seen.h {
-                for px in seen.x..seen.x + seen.w {
-                    let i = ((py - top) / times * width + (px - left) / times) as usize;
-                    let cover = glyph[i / 2] >> (4 - i % 2 * 4) & 15;
-                    if cover > 0 {
-                        let at = (py * self.w + px) as usize;
-                        self.pixels[at] = mix(self.pixels[at], color, cover as u32 * 17);
-                    }
-                }
-            }
-            x += CW * size;
-        }
-        x
-    }
-    /// Returns where the text ends.
-    pub fn text(&mut self, mut x: i32, y: i32, text: &str, color: u32) -> i32 {
-        for c in text.chars() {
-            self.glyph(x, y, c, color);
-            x += CW;
-        }
-        x
+    /// A line of text in the usual style. Returns where it ends.
+    pub fn text(&mut self, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        self.write(x, y, text, &BODY, color)
     }
     /// Copy a picture that has `at.w * scale()` pixels per row.
     /// # Safety
@@ -367,7 +323,7 @@ impl<'a> Canvas<'a> {
     pub fn button(&mut self, r: Rect, label: &str, down: bool) {
         self.fill(r, if down { color::SELECTED } else { color::PANEL });
         self.frame(r, color::LINE);
-        self.text(r.x + (r.w - text_width(label)) / 2, r.y + (r.h - CH) / 2, label, color::INK);
+        self.centered(r, label, &BODY, color::INK);
     }
 }
 

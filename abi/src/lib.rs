@@ -5,6 +5,7 @@
 //! The result comes back in rax; negative values are `-(Errno as i64)`.
 #![no_std]
 
+pub mod audio;
 pub mod block;
 pub mod driver;
 pub mod gui;

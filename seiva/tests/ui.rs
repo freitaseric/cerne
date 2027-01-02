@@ -150,19 +150,44 @@ fn arrangement(ui: &mut Ui) {
             ui.text_with(Modifier::new().weight(1), "one");
             ui.text_with(Modifier::new().weight(3), "three");
         });
-        ui.text_with(Modifier::new().width(80), "a long text breaks");
+        ui.text_with(Modifier::new().width(50), "a long text breaks");
     });
 }
 
 #[test]
 fn layout() {
     let w = TestWindow::new(220, 200, arrangement);
-    assert_eq!(w.find("L"), Some((10, 10, 8, 16)));
-    assert_eq!(w.find("R"), Some((202, 10, 8, 16)));
-    assert_eq!(w.find("a long text breaks"), Some((10, 142, 80, 48)));
+    let wide = |text| style::BODY.width(text);
+    assert_eq!(w.find("L"), Some((10, 10, wide("L"), 16)));
+    assert_eq!(w.find("R"), Some((210 - wide("R"), 10, wide("R"), 16)));
+    assert_eq!(w.find("a long text breaks"), Some((10, 142, 50, 48)));
     // 220 x 200, less padding, gaps, the first row and the last text
     assert_eq!(w.find("one"), Some((10, 76, 50, 16)));
     assert_eq!(w.find("three"), Some((60, 76, 150, 16)));
+}
+
+fn styles(ui: &mut Ui) {
+    ui.title("title");
+    ui.heading("heading");
+    ui.caption("caption");
+    ui.text_with(Modifier::new().mono(), "mono");
+    ui.text_with(Modifier::new().width(60).one_line(), "too long for one line");
+    ui.icon(Modifier::new(), "files");
+    ui.symbol(Modifier::new().size(20, 20), Symbol::Search);
+}
+
+#[test]
+fn text_has_styles() {
+    let w = TestWindow::new(300, 300, |ui| ui.column(Modifier::new(), styles));
+    let size = |text| w.find(text).map(|(_, _, w, h)| (w, h)).unwrap();
+    for (text, s) in [("title", style::TITLE), ("heading", style::HEADING), ("caption", style::CAPTION), ("mono", style::MONO)] {
+        assert_eq!(size(text), (s.width(text), s.line));
+    }
+    assert_eq!(size("mono"), (4 * 8, 16));
+    assert_eq!(size("too long for one line"), (60, 16));
+    // The icon is below all of this.
+    let y = w.find("too long for one line").unwrap().1 + 16;
+    assert!(w.pixels()[((y + 16) * 300) as usize..][..32].iter().any(|&p| p != theme::PAPER));
 }
 
 fn long(ui: &mut Ui) {

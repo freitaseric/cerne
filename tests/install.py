@@ -18,13 +18,14 @@ def check(condition, what):
     print("ok ", what)
 
 
-def count(color, w, x0=0, y0=0, x1=None, y1=None):
-    """Pixels of a color in a part of a window"""
+def count(color, w, x0=0, y0=0, x1=None, y1=None, off=0):
+    """Pixels of a color in a part of a window. Each part of it may be `off` by
+    so much: letters have smooth edges."""
     (x0, y0), (x1, y1) = w.at(x0, y0), w.at(w.w if x1 is None else x1, w.h if y1 is None else y1)
     width, pixels = m.screen()
     want = bytes.fromhex(color)
     rows = (pixels[(y * width + x0) * 3:(y * width + x1) * 3] for y in range(y0, y1))
-    return sum(row[i:i + 3] == want for row in rows for i in range(0, len(row), 3))
+    return sum(all(abs(a - b) <= off for a, b in zip(row[i:i + 3], want)) for row in rows for i in range(0, len(row), 3))
 
 
 def until(condition, what, seconds=15):
@@ -80,30 +81,27 @@ def version_on_disk(version, what):
     """Ask in a terminal and read the answer off the screen."""
     w = m.start("Terminal")
     time.sleep(0.5)
+    m.type(f"{LETTERS}\n")  # not a command, but the prompt shows it
     m.type("cat /disk/apps/tarefas/manifest\n")
     time.sleep(1)
-    text = terminal_line(w, 4)
+    glyphs = {cell: c for cell, c in zip(terminal_line(w, 1)[2:], LETTERS)}
+    assert len(glyphs) == len(LETTERS), "no two look the same"
+    text = "".join(glyphs.get(cell, " " if len(set(cell)) == 1 else "?") for cell in terminal_line(w, 6))
     m.close_all()
-    check(f"version = {version}" == text, what)
+    check(f"version = {version}" == text.strip(), what)
+
+
+LETTERS = "0123456789.=abcdefghijklmnopqrstuvwxyz"
 
 
 def terminal_line(w, row):
-    """Read a line of a terminal window by comparing its pixels with the font."""
-    with open("font/src/spleen-8x16.bin", "rb") as f:
-        font = f.read()
-    glyphs = {font[c * 16:c * 16 + 16]: chr(c) for c in range(255, 31, -1)}
+    """The pixels of each character in a line of a terminal window"""
     width, pixels = m.screen()
-    text = ""
+    cells = []
     for column in range(60):
-        rows = []
-        for y in range(16):
-            bits = 0
-            for x in range(8):
-                at = ((w.y + 4 + row * 16 + y) * width + w.x + 4 + column * 8 + x) * 3
-                bits = bits * 2 + (pixels[at:at + 3].hex() == "d6dee0")
-            rows.append(bits)
-        text += glyphs.get(bytes(rows), "?")
-    return text.strip()
+        starts = (((w.y + 4 + row * 16 + y) * width + w.x + 4 + column * 8) * 3 for y in range(16))
+        cells.append(tuple(pixels[at + x:at + x + 3] for at in starts for x in range(0, 24, 3)))
+    return cells
 
 
 package("tarefas", PACKAGES)
@@ -117,8 +115,9 @@ before = checksum(DISK)
 m = Machine(DISK, "")
 try:
     w = open_installer()
+    assert count(RED, w, off=60) == 0
     m.type("\t ")
-    until(lambda: count(RED, w) > 50, "a disk that is not empty is refused")
+    until(lambda: count(RED, w, off=60) > 50, "a disk that is not empty is refused")
     m.command("quit")
     m.end()
     check(checksum(DISK) == before, "and not changed")

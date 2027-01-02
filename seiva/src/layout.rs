@@ -1,9 +1,8 @@
 //! Elements, and how they are measured, placed and drawn.
 use crate::state::{store, Handler, State};
-use crate::document::{width, LINE_H};
 use crate::{Align, Arrange, Document, Image, Modifier, Theme};
-use alloc::{rc::Rc, string::String, vec, vec::Vec};
-use canvas::{mix, rect, text_width, Canvas, Rect, CH};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
+use canvas::{mix, rect, Canvas, Rect, Style};
 
 pub(crate) struct Field {
     pub document: State<Document>,
@@ -66,9 +65,6 @@ impl Node {
         let none = Rect::default();
         Self { key, modifier, kind, children, rect: none, visible: none, clip: none, lines: Vec::new(), content_h: 0 }
     }
-    fn scale(&self) -> i32 {
-        self.modifier.scale.max(1)
-    }
     pub fn is_focusable(&self) -> bool {
         let m = &self.modifier;
         m.on_click.is_some() || m.on_pointer.is_some() || m.on_key.is_some() || matches!(self.kind, Kind::Field(_))
@@ -99,12 +95,14 @@ impl Node {
 
         let content = match &self.kind {
             Kind::Text(text) => {
-                let scale = self.scale();
-                self.lines = wrap(text, inner.0 / scale);
-                let widest = self.lines.iter().map(|l| text_width(l)).max().unwrap_or(0);
-                (widest * scale, self.lines.len() as i32 * CH * scale)
+                self.lines = match m.style.fit(text, inner.0) {
+                    (part, true) if m.one_line => vec![format!("{part}…")],
+                    _ => wrap(text, &m.style, inner.0),
+                };
+                let widest = self.lines.iter().map(|l| m.style.width(l)).max().unwrap_or(0);
+                (widest, self.lines.len() as i32 * m.style.line)
             }
-            Kind::Field(f) => (160.min(inner.0), if f.many_lines { 3 * LINE_H } else { CH }),
+            Kind::Field(f) => (160.min(inner.0), if f.many_lines { 3 * (m.style.line + 2) } else { m.style.line }),
             Kind::Image(image) => {
                 let (w, h) = image.size();
                 image.fit((w.min(inner.0), h.min(inner.1)))
@@ -193,7 +191,7 @@ impl Node {
                     c.place(inner.x + at.0.min(right).max(0), inner.y + at.1.min(bottom).max(0), clip.intersect(inner));
                 }
             }
-            Kind::Field(f) => f.document.update_silently(|d| d.lay_out((inner.w, inner.h), f.many_lines)),
+            Kind::Field(f) => f.document.update_silently(|d| d.lay_out((inner.w, inner.h), m.style, f.many_lines)),
             Kind::Column | Kind::Row | Kind::Scroll(_) => {
                 let column = !matches!(self.kind, Kind::Row);
                 let n = self.children.len() as i32;
@@ -269,16 +267,17 @@ impl Node {
             let inner = self.inner();
             match &self.kind {
                 Kind::Text(_) => {
-                    let (scale, color) = (self.scale(), m.color.unwrap_or(theme.on_surface));
+                    let (style, color) = (&m.style, m.color.unwrap_or(theme.on_surface));
                     for (i, line) in self.lines.iter().enumerate() {
-                        let y = inner.y + i as i32 * CH * scale;
-                        let end = c.smooth_text(inner.x, y, line, color, scale);
+                        let y = inner.y + i as i32 * style.line;
+                        let end = c.write(inner.x, y, line, style, color);
                         if m.strike {
-                            c.fill(rect(inner.x, y + CH * scale / 2, end - inner.x, scale), color);
+                            // In the middle of small letters
+                            c.fill(rect(inner.x, y + style.line * 9 / 16, end - inner.x, 1), color);
                         }
                     }
                 }
-                Kind::Field(f) => f.document.with(|d| f.draw(d, c, inner, m.color, focused, theme)),
+                Kind::Field(f) => f.document.with(|d| f.draw(d, c, inner, m, focused, theme)),
                 Kind::Image(image) => image.draw(c, inner),
                 Kind::Progress(part, whole) => {
                     let w = (inner.w - 2) as i64 * *part as i64 / *whole as i64;
@@ -292,7 +291,7 @@ impl Node {
         let c = &mut canvas.clipped(self.visible);
         let (by, all) = match &self.kind {
             Kind::Scroll(state) => (state.get().by, self.content_h),
-            Kind::Field(f) if f.many_lines => f.document.with(|d| (d.scroll.1, d.line_count() as i32 * LINE_H)),
+            Kind::Field(f) if f.many_lines => f.document.with(|d| (d.scroll.1, d.line_count() as i32 * d.line_height())),
             _ => (0, 0),
         };
         let view = self.inner().h;
@@ -341,40 +340,31 @@ impl Node {
 const LIGHT: u32 = 20;
 
 impl Field {
-    fn draw(&self, d: &Document, c: &mut Canvas, inner: Rect, color: Option<u32>, focused: bool, theme: &Theme) {
+    fn draw(&self, d: &Document, c: &mut Canvas, inner: Rect, m: &Modifier, focused: bool, theme: &Theme) {
+        let (style, high) = (&m.style, m.style.line + 2);
         // Room for the cursor at both ends
         let c = &mut c.clipped(rect(inner.x - 1, inner.y, inner.w + 2, inner.h));
         // A single line shows its beginning while it is not being edited.
         let (x, y) = if focused || self.many_lines { (inner.x - d.scroll.0, inner.y - d.scroll.1) } else { (inner.x, inner.y) };
-        let (x, y) = if self.many_lines { (x, y) } else { (x, inner.y + (inner.h - LINE_H) / 2) };
+        let (x, y) = if self.many_lines { (x, y) } else { (x, inner.y + (inner.h - high) / 2) };
         if d.text().is_empty() {
-            c.smooth_text(x, y + 1, &self.hint, theme.on_surface_variant, 1);
+            c.write(x, y + 1, &self.hint, style, theme.on_surface_variant);
         }
-        let color = color.unwrap_or(theme.on_surface);
+        let color = m.color.unwrap_or(theme.on_surface);
         let chosen = d.selection();
-        let first = ((inner.y - y) / LINE_H).max(0);
-        for n in first..(first + inner.h / LINE_H + 2).min(d.line_count() as i32) {
-            let (line, y) = (d.line(n as usize), y + n * LINE_H);
+        let first = ((inner.y - y) / high).max(0);
+        for n in first..(first + inner.h / high + 2).min(d.line_count() as i32) {
+            let (line, y) = (d.line(n as usize), y + n * high);
             let (from, to) = (chosen.start.max(line.start), chosen.end.min(line.end));
             if from <= to && !chosen.is_empty() && (focused || self.many_lines) {
                 // A selected line end shows as a bit of room.
                 let more = if chosen.end > line.end { 4 } else { 0 };
                 let (from, to) = (d.x_of(from), d.x_of(to) + more);
-                c.fill(rect(x + from, y, to - from, LINE_H), theme.secondary_container);
+                c.fill(rect(x + from, y, to - from, high), theme.secondary_container);
             }
-            let mut at = x;
-            for ch in d.text()[line.clone()].chars() {
-                let w = width(at - x, ch);
-                if at > inner.x + inner.w {
-                    break;
-                }
-                if at + w >= inner.x && !ch.is_control() {
-                    c.smooth_text(at, y + 1, ch.encode_utf8(&mut [0; 4]), color, 1);
-                }
-                at += w;
-            }
+            c.write(x, y + 1, &d.text()[line.clone()], style, color);
             if focused && (line.start..=line.end).contains(&d.cursor()) {
-                c.fill(rect(x + d.x_of(d.cursor()) - 1, y + 1, 1, CH), theme.primary);
+                c.fill(rect(x + d.x_of(d.cursor()) - 1, y + 1, 1, style.line), theme.primary);
             }
         }
     }
@@ -388,39 +378,31 @@ fn outline(c: &mut Canvas, r: Rect, radius: i32, color: u32) {
     }
 }
 
-fn char_width(c: char) -> i32 {
-    text_width(c.encode_utf8(&mut [0; 4]))
-}
 fn darker(color: u32) -> u32 {
     (color >> 1 & 0x7F7F7F) + (color >> 2 & 0x3F3F3F)
 }
 
 /// Break text into lines that fit into `width`, between words if possible. Each
 /// has at least one character.
-fn wrap(text: &str, width: i32) -> Vec<String> {
-    let space = text_width(" ");
+fn wrap(text: &str, style: &Style, width: i32) -> Vec<String> {
     let mut lines = vec![];
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        let mut used = 0;
-        for word in paragraph.split(' ') {
-            if !line.is_empty() && used + space + text_width(word) > width {
-                lines.push(core::mem::take(&mut line));
-                used = 0;
-            } else if !line.is_empty() {
-                line.push(' ');
-                used += space;
-            }
-            for c in word.chars() {
-                if !line.is_empty() && used + char_width(c) > width {
-                    lines.push(core::mem::take(&mut line));
-                    used = 0;
-                }
-                line.push(c);
-                used += char_width(c);
+    'text: for mut rest in text.split('\n') {
+        loop {
+            let fits = style.fitting(rest, width);
+            let Some(next) = rest[fits..].chars().next() else { break };
+            let space = if next == ' ' { Some(fits) } else { rest[..fits].rfind(' ') };
+            let (end, more) = match space {
+                Some(at) if at > 0 => (at, at + 1),
+                _ if fits > 0 => (fits, fits),
+                _ => (next.len_utf8(), next.len_utf8()),
+            };
+            lines.push(rest[..end].into());
+            rest = &rest[more..];
+            if rest.is_empty() {
+                continue 'text;
             }
         }
-        lines.push(line);
+        lines.push(rest.into());
     }
     lines
 }
@@ -431,9 +413,17 @@ mod tests {
 
     #[test]
     fn text_breaks_by_width() {
-        let w = |n: &str| text_width(n);
+        let style = Style::default();
+        let w = |n: &str| style.width(n);
+        let wrap = |t, width| wrap(t, &style, width);
         assert_eq!(wrap("um dois três", w("um dois")), ["um dois", "três"]);
-        assert_eq!(wrap("açaí\n\nabcdef", w("açaí")), ["açaí", "", "abcd", "ef"]);
+        assert_eq!(wrap("ab\n\nabcdef", w("abcd")), ["ab", "", "abcd", "ef"]);
         assert_eq!(wrap("ab", 0), ["a", "b"]);
+        let text = "Cada linha cabe, e nada se perde: Ávila, WAVE, ilimitado.";
+        for width in w("ilimitado.")..w(text) {
+            let lines = wrap(text, width);
+            assert!(lines.iter().all(|l| w(l) <= width), "{width}");
+            assert_eq!(lines.join(" "), text);
+        }
     }
 }
