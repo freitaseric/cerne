@@ -40,7 +40,7 @@ def checksum(path):
 
 
 def open_installer():
-    m.press("Apps")
+    m.press("Applications")
     w = m.start("Installer")
     time.sleep(1)
     return w

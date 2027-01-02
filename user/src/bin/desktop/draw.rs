@@ -252,7 +252,8 @@ impl Desktop {
         if let Some(w) = &self.ghost {
             w.draw(c, false, false);
         }
-        self.draw_panel(c);
+        self.draw_bar(c);
+        self.draw_dock(c);
         self.draw_menu(c);
 
         let (picture, ..) = pointer_picture(self.pointer_shape);

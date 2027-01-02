@@ -213,7 +213,7 @@ fn steps(ui: &mut Ui, offer: Offer) {
             ui,
             "Options",
             |ui| {
-                ui.checkbox("Show in the Apps menu", in_menu.get(), move |on| in_menu.set(on));
+                ui.checkbox("Show in Applications", in_menu.get(), move |on| in_menu.set(on));
                 ui.text_with(Modifier::new().color(theme::FAINT), format!("It goes to /disk/apps/{} and takes {size} KiB.", new.id));
             },
             |ui| {

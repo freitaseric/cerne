@@ -25,11 +25,12 @@ back. Files in `/disk` are kept in `build/disk.img`.
 ## In a virtual machine
 
 `./run.sh iso` makes `build/cerne.iso`. The machine needs 64-bit, BIOS (not
-EFI), at least 64 MB of memory, a hard disk that is **IDE** or **NVMe**, a CD
-drive that is **IDE**, and a **PS/2** mouse. Start it from the .iso. The system
-itself is not installed: it always starts from the disc, and `/disk` keeps your
-files and applications. On first use, open Apps > Installer, which sets up the
-empty disk.
+EFI), at least 64 MB of memory, a hard disk that is **IDE**, **SATA** (AHCI) or
+**NVMe**, a CD drive that is **IDE** or **SATA**, and a mouse that is **PS/2** or
+on a **USB 3** (xHCI) controller. Start it from the .iso. The system itself is not
+installed: it always starts from the disc, and `/disk` keeps your files and
+applications. On first use, open Applications > Installer in the Dock, which sets
+up the empty disk.
 
 Tested with QEMU only.
 
@@ -135,16 +136,16 @@ menu, and `ui.shortcut("F5", reload)` a key without one. For items such as Copy,
 `seiva::edit(Edit::Copy)` acts on the text that has the keyboard.
 `Modifier::context_menu` opens a menu with the right mouse button. What has the
 keyboard gets keys first, and while a dialog is open nothing else does. The
-desktop shows no menu bar yet, nor does the window on a PC; the keys work anyway.
+window on a PC shows no menus; the keys work anyway.
 
 **Lists.** `ui.list` composes only the rows in view, so any number will do. The
 application keeps which one is selected; `on_double_click`, `on_key` and
 `context_menu` of its modifier are for opening it.
 
-**Windows.** With `min_size: (w, h)` in `app!` the user can change the size. The
-desktop does not offer that yet. `ui.window_title` changes the title,
-`ui.on_close` is asked instead of closing (end with `seiva::quit()`), and
-`ui.on_settings_changed` tells of new system settings.
+**Windows.** With `min_size: (w, h)` in `app!` the user can change the size.
+`ui.window_title` changes the title, `ui.on_close` is asked instead of closing
+(end with `seiva::quit()`), and `ui.on_settings_changed` tells of new system
+settings.
 
 **Looks.** `ui.set_theme` takes `Theme::LIGHT` or `Theme::DARK` (Material
 Design 3), `Theme::CERNE` (the default, like the desktop) or one of your own.
@@ -205,9 +206,17 @@ has the drawing functions. `calculator.rs` is a good first example.
 - Editor: Ctrl+S save, Ctrl+O open, Ctrl+N new. UTF-8 text up to 1 MiB.
 - Windows: drag the title bar to move them, or to the left or right side of the
   screen to fill that half. Its buttons close, minimize and zoom; a double click
-  zooms, too. Alt+Tab switches, Alt+F4 closes. Minimized windows wait in the panel.
+  zooms, too. Alt+Tab switches, Alt+F4 closes.
 - Edges and corners can be dragged if the program allows it. Of those included,
   only the terminal does so far.
+- Dock: a click starts a program, brings its windows to the front, or restores one
+  that was minimized. A dot marks those that are open. The right button offers to
+  keep a program there, to open it once more and to quit it. Each process has its
+  own icon. Applications, at the end, lists all programs. What is kept in the Dock
+  is remembered in `/disk/data/desktop/dock`.
+- Menu bar: the active program's menus, which it sends with `Window::set_menus`,
+  after one that every program has. Ctrl+F2 opens the menus for the keyboard:
+  arrows, Enter, Esc. To shut down, open the Cerne menu.
 - Files: Enter opens, Backspace goes up, Del deletes.
 
 ## Drivers
@@ -222,11 +231,11 @@ be safe to repeat, because after a crash the kernel sends them again. Try it:
 `cat /sys/devices` shows the driver's pid; `kill` it and keep using the disk.
 
 **As a process, for a PCI device**: one line in `drivers/table.rs` and a program
-in `system/`, such as `nvme`. It gets the device's registers as memory, DMA, and
-interrupts by message (MSI). `docs/drivers.md` explains how to write one, with an example. When
-such a driver ends, the kernel first cuts the device off from memory, and only
-then frees the pages it was using. But without an IOMMU, a faulty driver can still
-have its device write anywhere while it runs.
+in `system/`, such as `nvme` or `usb`. It gets the device's registers as memory,
+DMA, and interrupts by message (MSI). `docs/drivers.md` explains how to write one,
+with an example. When such a driver ends, the kernel first cuts the device off
+from memory, and only then frees the pages it was using. But without an IOMMU, a
+faulty driver can still have its device write anywhere while it runs.
 
 **In the kernel** (`drivers/virtual_devices.rs`, `serial.rs`): less work and
 faster, but a panic there stops the system.
@@ -240,9 +249,13 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, USB, AHCI (SATA), network or sound.
-  NVMe disks need sectors of 512 bytes.
-  Keyboard and mouse have to be PS/2, or USB that the BIOS presents as PS/2.
+- 4 GiB of RAM at most. No ACPI or sound. Disks need sectors of 512 bytes.
+- No TCP/IP yet. Programs can send and receive raw frames through a few of Intel's
+  wired network cards (`system/ethernet/`, `abi::net`). Those built into most
+  recent Intel PCs, such as the I219, are not among them.
+- USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
+  have had since about 2015. Older ones work if the BIOS presents the keyboard
+  and mouse as PS/2. Tablets and touchpads that report positions are ignored.
 - No graphics acceleration. The resolution is fixed at boot. Only
   applications made with Seiva have text selection, undo and the clipboard; the
   included Editor and Terminal do not. The font covers Western European

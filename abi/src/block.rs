@@ -1,5 +1,6 @@
 //! Requests to a block device driver. `args` are (unit, sector, sector count).
-pub const UNITS: u64 = 4;
+/// Units are below this; not all of them exist.
+pub const UNITS: u64 = 32;
 /// Answer: args[0] = size in sectors, 0 if there is no such unit or no disc
 /// in it; args[1] = 1 for a CD drive.
 pub const INFO: u32 = 1;

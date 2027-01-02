@@ -60,7 +60,7 @@ class Machine:
         line, self.answer = self.answer.split(b"\n", 1)
         return line
 
-    def command(self, name, **arguments):
+    def command(self, name, /, **arguments):
         os.write(self.qmp, json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
         while True:
             answer = json.loads(self._line())
@@ -118,19 +118,23 @@ class Machine:
             return all and all[-1].title == title and all[-1]
         return self.until(found, f"a window {title!r} on top", seconds)
 
-    def press(self, name, release=True):
-        """Click a button of the desktop, or an entry of its menu."""
+    def names(self, kind):
+        """What the desktop shows of a kind: "button", "open" (programs in the
+        Dock), "minimized" (windows), "chosen" and "disabled" (menu items)"""
+        return [i[5] for i in self._scene() if i[0] == kind]
+
+    def place(self, name):
+        """The middle of a button of the desktop, or of an item of its menu"""
         def found():
             return next((i for i in self._scene() if i[0] == "button" and i[5] == name), None)
         _, x, y, w, h, _ = self.until(found, f"a button {name!r}")
-        self.move(int(x) + int(w) // 2, int(y) + int(h) // 2)
-        self.button(True)
-        if release:
-            self.button(False)
-            time.sleep(0.2)
+        return int(x) + int(w) // 2, int(y) + int(h) // 2
+
+    def press(self, name, button="left"):
+        self.click(*self.place(name), button)
 
     def start(self, name, title=None):
-        """Start a program from the panel and wait for its window."""
+        """Start a program from the Dock and wait for its window."""
         self.press(name)
         return self.top(title or name)
 
@@ -144,8 +148,8 @@ class Machine:
             self.until(lambda: len(self.windows()) < left, "a window closes")
 
     def shut_down(self):
-        self.press("Shut down")
-        self.press("Really?", release=False)  # the machine is gone before that
+        for name in ("menu Cerne", "Shut down", "Really?"):
+            self.press(name)
         assert self.end() == 33, "shutting down"
 
     def serial(self, text):

@@ -78,6 +78,8 @@ test)
     fi
     echo "--- library tests, on this computer"
     ${CARGO:-cargo} test -q --lib --bins --tests -p canvas -p cfs -p esp -p package -p seiva -p tarefas --target "$(host)"
+    # The program of a driver does not build here, only its library.
+    ${CARGO:-cargo} test -q --lib -p usb --target "$(host)"
     jobs="_boots"
     if command -v python3 > /dev/null; then
         # The tests package them, each with a key of its own.

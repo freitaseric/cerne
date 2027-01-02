@@ -40,8 +40,6 @@ struct Disk {
 
 const IDENTIFY_PACKET: u8 = 0xA1;
 const PACKET: u8 = 0xA0;
-/// CD blocks hold this many bytes.
-const CD_BLOCK: usize = 2048;
 
 fn main(args: &str) -> i64 {
     let mut disks = [None; block::UNITS as usize];
@@ -87,7 +85,7 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
         return Ok(match disk {
             None => Answer::Info(0, false),
             Some(Disk { sectors: Some(n), .. }) => Answer::Info(n, false),
-            Some(d) => Answer::Info(d.disc_size().unwrap_or(0), true),
+            Some(d) => Answer::Info(cd::sectors(|p, out| d.packet(p, out)).unwrap_or(0), true),
         });
     }
     let disk = disk.ok_or(Errno::NotFound)?;
@@ -97,7 +95,7 @@ fn serve(disks: &[Option<Disk>], m: &Message, buf: &mut [u8], chaos: bool) -> Re
         if m.op != block::READ || count == 0 || len > buf.len() {
             return Err(Errno::Invalid);
         }
-        return disk.read_disc(sector, &mut buf[..len]).map(|_| Answer::Data(len));
+        return cd::read(|p, out| disk.packet(p, out), sector, &mut buf[..len]).map(|_| Answer::Data(len));
     };
     if m.op == block::FLUSH {
         ch.command(disk.slave, 0, 0, FLUSH)?;
@@ -232,8 +230,8 @@ impl Disk {
         outb(ch.io + 6, 0xA0 | (self.slave as u8) << 4);
         ch.settle();
         outb(ch.io + 1, 0); // data through the data port
-        outb(ch.io + 4, CD_BLOCK as u8);
-        outb(ch.io + 5, (CD_BLOCK >> 8) as u8);
+        outb(ch.io + 4, cd::BLOCK as u8);
+        outb(ch.io + 5, (cd::BLOCK >> 8) as u8);
         outb(ch.io + 7, PACKET);
         ch.wait(true)?;
         write_words(ch.io, &command);
@@ -252,41 +250,5 @@ impl Disk {
             read_words(ch.io, &mut out[done..done + n]);
             done += n;
         }
-    }
-    /// Like `packet`. After a change of disc, drives refuse a few commands
-    /// until they have been asked why.
-    fn insist(&self, command: [u8; 12], out: &mut [u8]) -> Result<()> {
-        for _ in 0..4 {
-            if self.packet(command, out).is_ok() {
-                return Ok(());
-            }
-            let _ = self.packet([3, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0], &mut [0; 18]);
-        }
-        Err(Errno::Io)
-    }
-    /// In sectors of 512 bytes. Fails without a disc.
-    fn disc_size(&self) -> Result<u64> {
-        let mut r = [0; 8];
-        self.insist([0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut r)?;
-        let last = u32::from_be_bytes([r[0], r[1], r[2], r[3]]) as u64;
-        if u32::from_be_bytes([r[4], r[5], r[6], r[7]]) != CD_BLOCK as u32 {
-            return Err(Errno::Io); // an audio disc
-        }
-        Ok((last + 1) * (CD_BLOCK / SECTOR) as u64)
-    }
-    fn read_disc(&self, sector: u64, out: &mut [u8]) -> Result<()> {
-        let start = sector.checked_mul(SECTOR as u64).ok_or(Errno::Invalid)?;
-        let mut block = [0; CD_BLOCK];
-        let mut done = 0;
-        while done < out.len() {
-            let at = start + done as u64;
-            let lba = u32::try_from(at / CD_BLOCK as u64).map_err(|_| Errno::Invalid)?.to_be_bytes();
-            self.insist([0x28, 0, lba[0], lba[1], lba[2], lba[3], 0, 0, 1, 0, 0, 0], &mut block)?;
-            let skip = (at % CD_BLOCK as u64) as usize;
-            let n = (CD_BLOCK - skip).min(out.len() - done);
-            out[done..done + n].copy_from_slice(&block[skip..skip + n]);
-            done += n;
-        }
-        Ok(())
     }
 }

@@ -27,13 +27,19 @@ pub const PASTE: u32 = 8;
 /// each menu, with its title, followed by those of its items, which begin with a
 /// tab: a number, a label and maybe a shortcut, with tabs between them. The
 /// shortcut is only shown; the program gets its keys as usual. Items with the
-/// number 0 cannot be chosen. A line with a tab and `-` separates items.
+/// number 0 cannot be chosen; for others, the program gets `Event::Menu`. A line
+/// with a tab and `-` separates items. Every program has a menu with its name
+/// already, for closing windows and quitting.
 /// ```text
 /// File
 /// <tab>1<tab>Open...<tab>Ctrl+O
 /// <tab>-
 /// <tab>2<tab>Quit
 /// ```
+/// `TooBig` beyond `MAX_MENUS` bytes. `Invalid`, and the earlier menus stay, if
+/// it is not UTF-8, has other control characters, empty titles or labels, an
+/// item without a title above it, or a number that is not one up to 65535.
+/// Menus for which the bar has no room are not shown.
 pub const MENU: u32 = 9;
 /// data: title, newline, text. Programs without a window can notify, too.
 pub const NOTIFY: u32 = 10;
@@ -44,6 +50,8 @@ pub const MAX_WIDTH: u64 = 2048;
 pub const MAX_HEIGHT: u64 = 2048;
 /// Longest title, in bytes
 pub const MAX_TITLE: usize = 256;
+/// Most bytes for `MENU`
+pub const MAX_MENUS: usize = 8 << 10;
 
 // Options for `OPEN`, to be combined with |. None of them: a window of fixed
 // size with a title bar. `Invalid` if the desktop does not know one, or if the
