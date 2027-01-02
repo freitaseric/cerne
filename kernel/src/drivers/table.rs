@@ -26,11 +26,22 @@ pub struct PciDriver {
     pub kind: Kind,
 }
 
+/// Intel's cards that system/ethernet knows how to set up
+const ETHERNET: &[(u16, u16)] = &[
+    (0x8086, 0x10D3), // 82574L, QEMU's "e1000e"
+    // The same chip in two other forms. Only from the documentation, not tested:
+    (0x8086, 0x10F6), // 82574LA
+    (0x8086, 0x150C), // 82583V
+    // Old ones that virtual machines imitate. The real ones are not tested.
+    (0x8086, 0x100E), // 82540EM, QEMU's "e1000"
+    (0x8086, 0x100F), // 82545EM
+];
+
 pub static DRIVERS: [PciDriver; 5] = [
     PciDriver { name: "nvme", class: 0x01_08_02, models: &[], kind: Kind::Block },
     PciDriver { name: "ahci", class: 0x01_06_01, models: &[], kind: Kind::Block },
     PciDriver { name: "usb", class: 0x0C_03_30, models: &[], kind: Kind::Input },
-    PciDriver { name: "ethernet", class: 0x02_00_00, models: &[(0x8086, 0x10D3)], kind: Kind::Server("net") },
+    PciDriver { name: "ethernet", class: 0x02_00_00, models: ETHERNET, kind: Kind::Server("net") },
     PciDriver { name: "audio", class: 0x04_03_00, models: &[], kind: Kind::Server("audio") },
 ];
 /// QEMU's device for teaching. Only in test mode, for tests/features/drivers.py.

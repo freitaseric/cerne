@@ -235,7 +235,10 @@ long as with the same driver inside the kernel.
 - Which program drives which device is compiled into the kernel.
 - A driver that uses DMA is less isolated than others: there is no support for
   an IOMMU, which would confine its device.
-- 4 GiB of RAM at most. No ACPI, network or sound. Disks need sectors of 512 bytes.
+- 4 GiB of RAM at most. No ACPI or sound. Disks need sectors of 512 bytes.
+- No TCP/IP yet. Programs can send and receive raw frames through a few of Intel's
+  wired network cards (`system/ethernet/`, `abi::net`). Those built into most
+  recent Intel PCs, such as the I219, are not among them.
 - USB is for keyboards, mice and hubs only, and needs an xHCI controller, as PCs
   have had since about 2015. Older ones work if the BIOS presents the keyboard
   and mouse as PS/2. Tablets and touchpads that report positions are ignored.
