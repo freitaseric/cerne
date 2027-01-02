@@ -18,7 +18,8 @@ Atualizado pela sessão que coordena os agentes.
 | F2 | Na `main`, PR #9 |
 | 1 | Na `main`, PR #10. Falta testar num PC de verdade |
 | F3 | Na `main`, PR #11 |
-| 2, 3, 4, 9, 10 | Em andamento |
+| 2 | Na `main`, PR #12 |
+| 3, 4, 5, 9, 10 | Em andamento |
 | Demais | Na fila |
 
 ## Como rodar os agentes
